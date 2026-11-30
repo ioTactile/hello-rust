@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leçon 1 · Premier CLI tasks</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<header class="lesson">
+  <div class="kicker">Rust depuis TypeScript · Leçon 1 · ~50 min</div>
+  <h1>Le squelette du CLI <code>tasks</code></h1>
+  <p class="lede">Cargo, variables, types, fonctions-expressions et <code>Option</code> : juste ce qu'il faut pour qu'un vrai binaire réponde à <code>add</code> et <code>list</code>.</p>
+</header>
+
+<p><strong>À la fin de cette leçon</strong>, tu auras un projet <code>tasks</code> qui se comporte ainsi :</p>
+<pre>$ cargo run -- add "Acheter du pain"
+Added: Acheter du pain
+$ cargo run -- add
+Error: missing task description
+$ cargo run
+Usage: tasks &lt;add|list&gt; [args]</pre>
+<p>Il ne stocke encore rien : ce sera la suite du fil rouge (ownership, puis structs, fichiers, erreurs). Voir la <a href="../reference/ts-vers-rust.html">fiche TS → Rust</a> pour la version condensée de cette leçon.</p>
+
+<h2>1. Cargo, c'est npm + tsc</h2>
+<p>Cargo crée le projet, gère les dépendances, compile et lance le binaire.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch01-03-hello-cargo.html">[Book 1.3]</a></sup> Tu l'as déjà utilisé dans <code>hello-rust</code> avec <code>ferris-says</code>.</p>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>npm init</code></td><td><code>cargo new tasks</code></td></tr>
+  <tr><td><code>package.json</code> / <code>package-lock.json</code></td><td><code>Cargo.toml</code> / <code>Cargo.lock</code></td></tr>
+  <tr><td>npmjs.com</td><td>crates.io (un paquet s'appelle une <em>crate</em>)</td></tr>
+  <tr><td><code>tsc --noEmit</code></td><td><code>cargo check</code></td></tr>
+  <tr><td><code>tsc &amp;&amp; node dist/index.js</code></td><td><code>cargo run</code></td></tr>
+  <tr><td><code>npm start -- --flag</code></td><td><code>cargo run -- add "x"</code></td></tr>
+</table></div>
+<p><code>cargo check</code> « vérifie rapidement que le code compile, sans produire d'exécutable », et il est souvent bien plus rapide que <code>cargo build</code>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch01-03-hello-cargo.html#building-and-running-a-cargo-project">[Book 1.3]</a></sup> Comme <code>tsc --noEmit</code>, c'est ta boucle de feedback principale. Le <code>--</code> sépare les arguments de Cargo de ceux de ton programme.</p>
+
+<h2>2. <code>let</code> en Rust, c'est <code>const</code> en TS</h2>
+<p>Par défaut, les variables sont immuables.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch03-01-variables-and-mutability.html">[Book 3.1]</a></sup> On demande la mutabilité explicitement avec <code>mut</code> :</p>
+<pre>let count = 0;      <span class="cmt">// ≈ const count = 0;</span>
+let mut total = 0;  <span class="cmt">// ≈ let total = 0;</span>
+total += 1;</pre>
+<p>Différence importante : l'immutabilité de Rust est <em>profonde</em>. En TS, <code>const arr = []</code> permet <code>arr.push(1)</code>. En Rust, un <code>Vec</code> déclaré sans <code>mut</code> ne peut pas être modifié du tout.</p>
+<p>Rust permet aussi le <strong>shadowing</strong> : redéclarer un nom avec <code>let</code>, même avec un autre type.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch03-01-variables-and-mutability.html#shadowing">[Book 3.1]</a></sup> C'est idiomatique pour transformer une valeur sans inventer <code>inputStr</code>/<code>inputNum</code> :</p>
+<pre>let input = "  add  ";
+let input = input.trim();   <span class="cmt">// nouvelle variable, même nom</span></pre>
+
+<h2>3. Des types stricts, mais inférés</h2>
+<p>Rust est typé statiquement : le compilateur doit connaître tous les types à la compilation, mais il sait généralement les inférer.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch03-02-data-types.html">[Book 3.2]</a></sup> Comme en TS, tu annotes surtout les signatures de fonctions. La grosse différence : il n'y a pas un seul <code>number</code>.</p>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th><th>Remarque</th></tr>
+  <tr><td><code>number</code></td><td><code>i32</code>, <code>u64</code>, <code>usize</code>, <code>f64</code>…</td><td>Signé (<code>i</code>), non signé (<code>u</code>), flottant (<code>f</code>) + taille en bits</td></tr>
+  <tr><td><code>boolean</code></td><td><code>bool</code></td><td></td></tr>
+  <tr><td><code>string</code></td><td><code>String</code> et <code>&amp;str</code></td><td>Deux types ! C'est l'erreur que tu as eue sur <code>say(message, …)</code></td></tr>
+  <tr><td><code>T[]</code></td><td><code>Vec&lt;T&gt;</code></td><td>Tableau extensible</td></tr>
+  <tr><td><code>T | undefined</code></td><td><code>Option&lt;T&gt;</code></td><td>Voir section 5</td></tr>
+</table></div>
+<div class="note">
+  <p><strong>Pour l'instant</strong>, retiens seulement que <code>String</code> est une chaîne que tu <em>possèdes</em> et <code>&amp;str</code> une chaîne que tu <em>empruntes</em>. Le pourquoi, c'est l'ownership, le sujet de la <a href="0002-ownership-et-emprunts.html">leçon 2</a>.</p>
+</div>
+
+<h2>4. Presque tout est une expression</h2>
+<p>Une <em>instruction</em> effectue une action sans produire de valeur ; une <em>expression</em> s'évalue en une valeur. Les expressions ne se terminent pas par un point-virgule, et la valeur de retour d'une fonction est celle de la dernière expression de son corps.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch03-03-how-functions-work.html">[Book 3.3]</a></sup></p>
+<pre>fn usage() -&gt; String {
+    String::from("Usage: tasks &lt;add|list&gt; [args]")   <span class="cmt">// pas de ; → c'est la valeur retournée</span>
+}
+
+let label = if count == 0 { "vide" } else { "rempli" };   <span class="cmt">// if = ternaire</span></pre>
+<p>Ajouter un <code>;</code> par réflexe TS transforme l'expression en instruction, et la fonction renvoie alors <code>()</code> (le « rien » de Rust, proche de <code>void</code>). Le compilateur te le dit : <em>« remove this semicolon to return this value »</em>.</p>
+
+<h2>5. <code>Option</code> : <code>undefined</code>, mais impossible à oublier</h2>
+<p><code>std::env::args()</code> renvoie un itérateur sur les arguments ; <code>.collect()</code> le transforme en <code>Vec&lt;String&gt;</code>. Le premier élément est le chemin du binaire, pas ton premier argument.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch12-01-accepting-command-line-arguments.html">[Book 12.1]</a></sup></p>
+<pre>use std::env;
+
+let args: Vec&lt;String&gt; = env::args().collect();
+<span class="cmt">// cargo run -- add "Acheter du pain"
+// args == ["target/debug/tasks", "add", "Acheter du pain"]</span></pre>
+<p>Pour lire un élément qui n'existe peut-être pas, <code>args.get(1)</code> renvoie une référence à l'élément, ou <code>None</code> si l'index est hors limites.<sup class="cite"><a href="https://doc.rust-lang.org/std/primitive.slice.html#method.get">[std: slice::get]</a></sup> Le résultat est un <code>Option&lt;&amp;String&gt;</code>, une enum à deux variantes : <code>Some(valeur)</code> ou <code>None</code>.<sup class="cite"><a href="https://doc.rust-lang.org/std/option/enum.Option.html">[std: Option]</a></sup></p>
+<p>Avec <code>strictNullChecks</code>, TS t'oblige déjà à gérer <code>undefined</code>. Rust va plus loin : un <code>Option&lt;&amp;String&gt;</code> n'est <em>pas</em> un <code>&amp;String</code>, et tu ne peux pas l'utiliser comme tel. On l'ouvre avec <code>match</code>, un <code>switch</code> qui doit couvrir tous les cas :</p>
+<pre>match args.get(1) {
+    Some(command) =&gt; println!("commande : {command}"),
+    None =&gt; println!("{}", usage()),
+}</pre>
+<p>Un piège à connaître : <code>command</code> est un <code>&amp;String</code>, alors que <code>"add"</code> est un <code>&amp;str</code>. Pour comparer à des littéraux dans un <code>match</code>, on convertit d'abord avec <code>command.as_str()</code>. Là aussi, le compilateur le suggère lui-même.</p>
+<div class="note">
+  <p><code>println!</code> se termine par <code>!</code> : c'est une <em>macro</em>, pas une fonction. <code>eprintln!</code> écrit sur stderr, comme <code>console.error</code>. <code>{command}</code> dans la chaîne fonctionne comme un template literal TS.</p>
+</div>
+
+<h2>6. Vérifie tes acquis</h2>
+<p>Réponds de mémoire, sans remonter dans la page : c'est l'effort de rappel qui ancre la notion.</p>
+
+<div class="quiz" data-answer="1">
+  <p class="q">1. <code>let x = 5;</code> en Rust correspond le mieux à quoi en TypeScript ?</p>
+  <ol>
+    <li><button><code>const x = 5;</code></button></li>
+    <li><button><code>let x = 5;</code></button></li>
+    <li><button><code>var x = 5;</code></button></li>
+    <li><button><code>declare x: 5;</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : immuable par défaut. Pour réassigner, il faut let mut." data-ko="Non. En Rust, let sans mut interdit toute réassignation."></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">2. Que renvoie <code>args.get(1)</code> si tu lances <code>cargo run</code> sans argument ?</p>
+  <ol>
+    <li><button><code>Some("")</code></button></li>
+    <li><button><code>null</code></button></li>
+    <li><button><code>Err(1)</code></button></li>
+    <li><button><code>None</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Exact : get renvoie None hors limites, sans paniquer." data-ko="Non. Pense au type de retour de get : un Option."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">3. Quelle erreur donne <code>fn double(n: i32) -&gt; i32 { n * 2; }</code> ?</p>
+  <ol>
+    <li><button>variable n jamais utilisée</button></li>
+    <li><button>mot-clé return manquant ici</button></li>
+    <li><button>attendu i32, trouvé ()</button></li>
+    <li><button>type i32 non inférable</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : le ; fait de n * 2 une instruction, donc le corps renvoie ()." data-ko="Non. Regarde le point-virgule après n * 2."></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">4. Que fait <code>cargo check</code> ?</p>
+  <ol>
+    <li><button>compile puis lance le programme</button></li>
+    <li><button>lance les tests du projet</button></li>
+    <li><button>met à jour les dépendances</button></li>
+    <li><button>vérifie sans produire aucun exécutable</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui, c'est l'équivalent de tsc --noEmit." data-ko="Non. Pense à tsc --noEmit."></p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q">5. Que contient <code>args[0]</code> après <code>env::args().collect()</code> ?</p>
+  <ol>
+    <li><button>le premier argument utilisateur</button></li>
+    <li><button>le chemin du binaire</button></li>
+    <li><button>le nom du dossier</button></li>
+    <li><button>toujours une chaîne vide</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : tes arguments commencent à l'index 1." data-ko="Non. Comme process.argv, le début du tableau ne vient pas de l'utilisateur."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">6. Pourquoi <code>match command { "add" =&gt; … }</code> ne compile pas quand <code>command</code> est un <code>&amp;String</code> ?</p>
+  <ol>
+    <li><button>un littéral "add" est &amp;str</button></li>
+    <li><button>match n'accepte que des nombres</button></li>
+    <li><button>String n'existe pas en Rust</button></li>
+    <li><button>il manque un bras _</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : on convertit avec command.as_str() pour comparer des &amp;str entre eux." data-ko="Non. Compare le type de command à celui de &quot;add&quot;."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">7. <code>let n = "abc"; let n = n.len();</code> compile-t-il ?</p>
+  <ol>
+    <li><button>non, n est immuable</button></li>
+    <li><button>non, type déjà fixé</button></li>
+    <li><button>oui, c'est du shadowing</button></li>
+    <li><button>oui, grâce au mut</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : le second let crée une nouvelle variable, qui peut changer de type." data-ko="Non. Un second let ne modifie pas la première variable."></p>
+</div>
+
+<p class="quiz-score"></p>
+
+<h2>7. À toi : le squelette de <code>tasks</code></h2>
+<p>La boucle de feedback, c'est le compilateur puis la sortie du terminal. Lis chaque erreur en entier : elles proposent souvent la correction.</p>
+<ol>
+  <li>Dans <code>~/Personal/hello-rust</code>, crée le projet : <code>cargo new tasks</code>, puis <code>cd tasks</code>.</li>
+  <li>Remplace <code>src/main.rs</code> par ce point de départ :
+<pre>use std::env;
+
+fn main() {
+    let args: Vec&lt;String&gt; = env::args().collect();
+    todo!()
+}
+
+fn usage() -&gt; String {
+    todo!()
+}</pre>
+  <code>todo!()</code> compile mais panique à l'exécution. C'est pratique pour avancer par petites étapes.</li>
+  <li>Implémente le comportement ci-dessous, en relançant <code>cargo check</code> souvent. Coche chaque ligne quand la sortie correspond exactement.</li>
+</ol>
+<ul class="checklist">
+  <li><label><input type="checkbox"> <span><code>cargo run</code> → <code>Usage: tasks &lt;add|list&gt; [args]</code></span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- add "Acheter du pain"</code> → <code>Added: Acheter du pain</code></span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- add</code> → <code>Error: missing task description</code> (sur stderr)</span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- list</code> → <code>(no tasks yet)</code></span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- foo</code> → <code>Unknown command: foo</code> (sur stderr)</span></label></li>
+  <li><label><input type="checkbox"> <span><code>usage()</code> retourne sa valeur sans <code>return</code> ni <code>;</code></span></label></li>
+</ul>
+
+<details>
+  <summary>Indice 1 : la structure</summary>
+  <p>Deux <code>match</code> imbriqués : un sur <code>args.get(1)</code> (y a-t-il une commande ?), puis un sur <code>command.as_str()</code> (laquelle ?). Dans le bras <code>"add"</code>, un troisième <code>match</code> sur <code>args.get(2)</code>.</p>
+</details>
+<details>
+  <summary>Indice 2 : le cas « commande inconnue »</summary>
+  <p>Dans un <code>match</code>, un nom de variable en motif capture « tout le reste » : <code>other =&gt; eprintln!("Unknown command: {other}")</code>. C'est le <code>default:</code> du <code>switch</code>, qui te donne en plus la valeur.</p>
+</details>
+<details>
+  <summary>Solution (après avoir essayé)</summary>
+<pre>use std::env;
+
+fn main() {
+    let args: Vec&lt;String&gt; = env::args().collect();
+
+    match args.get(1) {
+        None =&gt; println!("{}", usage()),
+        Some(command) =&gt; match command.as_str() {
+            "add" =&gt; match args.get(2) {
+                Some(description) =&gt; println!("Added: {description}"),
+                None =&gt; eprintln!("Error: missing task description"),
+            },
+            "list" =&gt; println!("(no tasks yet)"),
+            other =&gt; eprintln!("Unknown command: {other}"),
+        },
+    }
+}
+
+fn usage() -&gt; String {
+    String::from("Usage: tasks &lt;add|list&gt; [args]")
+}</pre>
+</details>
+
+<div class="note">
+  <p><strong>Bonus (pour préparer la leçon 2).</strong> Ajoute <code>let first = args;</code> juste après la création de <code>args</code>, puis lance <code>cargo check</code>. Note l'erreur et essaie de deviner ce qu'elle signifie. On la dissèque la prochaine fois.</p>
+</div>
+
+<h2>Source principale</h2>
+<div class="source">
+  <p><a href="https://doc.rust-lang.org/book/ch03-00-common-programming-concepts.html"><em>The Rust Programming Language</em>, chapitre 3 « Common Programming Concepts »</a>, le livre officiel. Lis 3.1 à 3.3 et 3.5 (le flux de contrôle) : c'est court, et ça couvre toute cette leçon plus quelques détails (constantes, tuples, boucles). Pour un exemple de CLI complet, le <a href="https://doc.rust-lang.org/book/ch12-00-an-io-project.html">chapitre 12</a> sera notre deuxième guide.</p>
+</div>
+
+<div class="note">
+  <p><strong>Une question, un doute, une erreur de compilation incompréhensible ?</strong> Demande à Claude dans le terminal : colle l'erreur ou ton code. Tu peux aussi demander « explique-moi pourquoi » sur n'importe quel point de cette leçon.</p>
+</div>
+
+<nav class="lesson-nav" id="suite">
+  <span>Leçon 1 (première leçon)</span>
+  <span><a href="0002-ownership-et-emprunts.html">Leçon 2 : ownership, <code>String</code> et <code>&amp;str</code> →</a> · <a href="../reference/ts-vers-rust.html">Fiche TS → Rust</a></span>
+</nav>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leçon 2 · Ownership et emprunts</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<header class="lesson">
+  <div class="kicker">Rust depuis TypeScript · Leçon 2 · ~55 min</div>
+  <h1>Qui possède la valeur ?</h1>
+  <p class="lede">Ownership, move, références et slices : pourquoi il fallait <code>&amp;message</code>, et comment écrire des fonctions qui lisent ou modifient la liste de tâches sans se l'approprier.</p>
+</header>
+
+<p><strong>À la fin de cette leçon</strong>, <code>tasks</code> accepte plusieurs tâches d'un coup et les range dans une liste, grâce à deux fonctions qui <em>empruntent</em> cette liste :</p>
+<pre>$ cargo run -- add "Acheter du pain" "Appeler Paul"
+Added: Acheter du pain
+Added: Appeler Paul
+- Acheter du pain
+- Appeler Paul</pre>
+<p>La liste vit encore le temps d'une exécution. On l'enregistrera dans un fichier plus tard.</p>
+
+<h2>0. Échauffement : rappel de la leçon 1</h2>
+<p>De mémoire, sans rouvrir la <a href="0001-premier-cli-tasks.html">leçon 1</a>.</p>
+
+<div class="quiz" data-answer="2">
+  <p class="q">A. <code>let v = Vec::new(); v.push(1);</code> compile-t-il ?</p>
+  <ol>
+    <li><button>oui, Vec est toujours mutable</button></li>
+    <li><button>non, il manque let mut</button></li>
+    <li><button>non, push n'existe pas ici</button></li>
+    <li><button>oui, le type est inféré</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : l'immutabilité est profonde, même pour un Vec (erreur E0596)." data-ko="Non. Repense à la différence entre const en TS et let en Rust."></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">B. Dans un <code>match</code>, quel motif capture « tout le reste » <em>en gardant la valeur</em> ?</p>
+  <ol>
+    <li><button><code>_</code></button></li>
+    <li><button><code>default</code></button></li>
+    <li><button><code>else</code></button></li>
+    <li><button><code>other</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : n'importe quel nom de variable capture la valeur. _ capture aussi, mais l'ignore." data-ko="Non. _ ignore la valeur ; default et else n'existent pas dans un match."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">C. Quelle macro écrit sur stderr, comme <code>console.error</code> ?</p>
+  <ol>
+    <li><button><code>println!</code></button></li>
+    <li><button><code>todo!</code></button></li>
+    <li><button><code>eprintln!</code></button></li>
+    <li><button><code>panic!</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui. Ta version de la leçon 1 écrivait les erreurs avec println! : on corrige ça dans l'exercice." data-ko="Non. Le e du début veut dire error."></p>
+</div>
+
+<h2>1. Pas de garbage collector, donc un propriétaire</h2>
+<p>En TypeScript, le garbage collector libère un objet quand plus rien ne le référence. Tu peux donc écrire <code>const b = a</code> : deux variables pointent vers le même tableau, et personne ne se demande qui le libérera.</p>
+<p>Rust n'a pas de garbage collector. Il libère la mémoire selon trois règles, vérifiées à la compilation :<sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html#ownership-rules">[Book 4.1]</a></sup></p>
+<ol>
+  <li>Each value in Rust has an <em>owner</em>. <span class="cmt">(Chaque valeur a un propriétaire.)</span></li>
+  <li>There can only be one owner at a time. <span class="cmt">(Un seul propriétaire à la fois.)</span></li>
+  <li>When the owner goes out of scope, the value will be dropped. <span class="cmt">(La valeur est libérée quand son propriétaire sort de portée.)</span></li>
+</ol>
+<p>La libération est automatique : Rust appelle <code>drop</code> à l'accolade fermante.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html#memory-and-allocation">[Book 4.1]</a></sup> Pas de <code>free()</code> à écrire, pas de GC qui tourne.</p>
+
+<h2>2. Le move : l'erreur de ton bonus</h2>
+<p>Avec <code>let first = args;</code>, tu as dû obtenir ceci :</p>
+<pre>error[E0382]: borrow of moved value: `args`
+   move occurs because `args` has type `Vec&lt;String&gt;`,
+   which does not implement the `Copy` trait</pre>
+<p>Règle 2 : un seul propriétaire. Si <code>let first = args;</code> créait deux propriétaires comme en TS, les deux libéreraient la même mémoire en sortant de portée. Rust <em>déplace</em> donc la valeur : après l'affectation, <code>args</code> n'est plus valide, et seul <code>first</code> la possède.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html#variables-and-data-interacting-with-move">[Book 4.1]</a></sup></p>
+<div class="table-wrap"><table>
+  <tr><th>Situation</th><th>Effet</th><th>Après coup</th></tr>
+  <tr><td><code>let b = a;</code> (a : <code>String</code>, <code>Vec</code>…)</td><td><strong>move</strong></td><td><code>a</code> inutilisable</td></tr>
+  <tr><td><code>let b = a.clone();</code></td><td>copie profonde explicite<sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html#variables-and-data-interacting-with-clone">[4.1]</a></sup></td><td><code>a</code> et <code>b</code> valides, données dupliquées</td></tr>
+  <tr><td><code>let b = a;</code> (a : <code>i32</code>, <code>bool</code>, <code>char</code>…)</td><td>copie triviale (trait <code>Copy</code>)<sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html#stack-only-data-copy">[4.1]</a></sup></td><td><code>a</code> et <code>b</code> valides</td></tr>
+  <tr><td><code>shout(a)</code> avec <code>fn shout(s: String)</code></td><td><strong>move</strong> dans la fonction</td><td><code>a</code> inutilisable</td></tr>
+</table></div>
+<p>La dernière ligne est la plus piégeuse pour un développeur TS : passer une valeur à une fonction la déplace aussi. Le compilateur le dit : <em>« this parameter takes ownership of the value »</em>, et il suggère d'emprunter à la place.</p>
+<div class="note">
+  <p><code>.clone()</code> fait taire l'erreur, mais copie toutes les données. C'est parfois le bon choix ; le plus souvent, ce qu'il te faut, c'est un emprunt.</p>
+</div>
+
+<h2>3. Emprunter avec <code>&amp;</code> et <code>&amp;mut</code></h2>
+<p>Une référence est comme un pointeur : une adresse vers des données qui appartiennent à une autre variable. Créer une référence s'appelle <em>emprunter</em> (borrowing).<sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html">[Book 4.2]</a></sup> L'emprunteur utilise la valeur, puis la rend : le propriétaire ne change pas.</p>
+<pre>fn count(tasks: &amp;Vec&lt;String&gt;) -&gt; usize { tasks.len() }      <span class="cmt">// lecture seule</span>
+fn add(tasks: &amp;mut Vec&lt;String&gt;) { tasks.push(String::from("x")) }   <span class="cmt">// modification</span>
+
+let mut tasks = Vec::new();
+add(&amp;mut tasks);           <span class="cmt">// on prête en écriture</span>
+let n = count(&amp;tasks);     <span class="cmt">// on prête en lecture</span>
+println!("{n} {tasks:?}"); <span class="cmt">// tasks est toujours à nous</span></pre>
+<p>Les emprunts suivent deux règles :<sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html#the-rules-of-references">[Book 4.2]</a></sup></p>
+<ul>
+  <li>À un instant donné, tu peux avoir <em>soit</em> une seule référence <code>&amp;mut</code>, <em>soit</em> autant de références <code>&amp;</code> que tu veux.</li>
+  <li>Une référence doit toujours être valide : elle ne peut pas survivre à son propriétaire.</li>
+</ul>
+<p>C'est un verrou lecteurs/rédacteur vérifié à la compilation. Il élimine une classe entière de bugs que TS laisse passer, comme modifier un tableau pendant qu'on itère dessus :</p>
+<pre>let r1 = &amp;s;
+s.push('y');           <span class="cmt">// error[E0502]: cannot borrow `s` as mutable</span>
+println!("{r1}");      <span class="cmt">//   because it is also borrowed as immutable</span></pre>
+
+<h2>4. <code>String</code> / <code>&amp;str</code>, <code>Vec</code> / <code>&amp;[T]</code> : propriétaire et vue</h2>
+<p>Une <em>slice</em> référence une suite contiguë d'éléments d'une collection. C'est une sorte de référence, donc elle ne possède rien.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-03-slices.html">[Book 4.3]</a></sup> On retrouve le même couple pour les chaînes et les tableaux :</p>
+<div class="table-wrap"><table>
+  <tr><th>Possède les données</th><th>Vue empruntée (slice)</th><th>Exemple de vue</th></tr>
+  <tr><td><code>String</code></td><td><code>&amp;str</code></td><td><code>"add"</code> : un littéral est un <code>&amp;str</code><sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-03-slices.html#string-literals-as-slices">[4.3]</a></sup></td></tr>
+  <tr><td><code>Vec&lt;T&gt;</code></td><td><code>&amp;[T]</code></td><td><code>&amp;args[2..]</code> : comme <code>args.slice(2)</code>, sans copie</td></tr>
+</table></div>
+<p>Enfin, l'explication de ta toute première erreur. <code>say</code> attendait un <code>&amp;str</code>, tu lui passais un <code>String</code> : il voulait une vue, tu lui donnais la propriété. Avec <code>&amp;message</code>, tu passes un <code>&amp;String</code>, et Rust le convertit tout seul en <code>&amp;str</code>. Cette conversion s'appelle la <em>deref coercion</em>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch15-02-deref.html#using-deref-coercions-in-functions-and-methods">[Book 15.2]</a></sup> Elle marche aussi de <code>&amp;Vec&lt;T&gt;</code> vers <code>&amp;[T]</code>.<sup class="cite"><a href="https://doc.rust-lang.org/std/vec/struct.Vec.html#slicing">[std: Vec]</a></sup></p>
+<div class="note">
+  <p><strong>Règle pratique pour les paramètres :</strong> préfère <code>&amp;str</code> à <code>&amp;String</code>, et <code>&amp;[T]</code> à <code>&amp;Vec&lt;T&gt;</code>. La fonction accepte alors aussi les littéraux et les portions de tableau, c'est-à-dire plus d'appelants pour le même code.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch04-03-slices.html#string-slices-as-parameters">[Book 4.3]</a></sup></p>
+</div>
+<p>Dans l'autre sens, pour passer d'une vue à une valeur possédée, on copie : <code>"x".to_string()</code> ou <code>String::from("x")</code>.</p>
+
+<h2>5. Vérifie tes acquis</h2>
+
+<div class="quiz" data-answer="2">
+  <p class="q">1. <code>let a = String::from("x"); let b = a; println!("{a}");</code></p>
+  <ol>
+    <li><button>affiche x, aucun souci</button></li>
+    <li><button>erreur : valeur déjà déplacée</button></li>
+    <li><button>erreur : a non mutable</button></li>
+    <li><button>affiche une chaîne vide</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : E0382, borrow of moved value. a a été déplacée dans b." data-ko="Non. Quel est le propriétaire de la chaîne après let b = a ?"></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">2. Et avec <code>let a = 5; let b = a; println!("{a}");</code> ?</p>
+  <ol>
+    <li><button>erreur : valeur déjà déplacée</button></li>
+    <li><button>erreur : a non mutable</button></li>
+    <li><button>affiche une chaîne vide</button></li>
+    <li><button>affiche 5, aucun souci</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : i32 implémente Copy, donc a est copié, pas déplacé." data-ko="Non. Les entiers implémentent le trait Copy."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">3. Quelle signature permet d'appeler <code>shout(&amp;name)</code> puis de réutiliser <code>name</code> ?</p>
+  <ol>
+    <li><button><code>fn shout(s: String)</code></button></li>
+    <li><button><code>fn shout(mut s: String)</code></button></li>
+    <li><button><code>fn shout(s: &amp;str)</code></button></li>
+    <li><button><code>fn shout(s: Vec&lt;char&gt;)</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : la fonction emprunte une vue, name reste propriétaire." data-ko="Non. Cherche la signature qui emprunte au lieu de prendre la propriété."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">4. Qu'autorise Rust, à un instant donné, sur une même valeur ?</p>
+  <ol>
+    <li><button>plusieurs &amp;mut en même temps</button></li>
+    <li><button>un &amp; et un &amp;mut</button></li>
+    <li><button>un &amp;mut ou plusieurs &amp;</button></li>
+    <li><button>aucune référence vers un String</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : un rédacteur exclusif, ou des lecteurs partagés." data-ko="Non. Pense à un verrou lecteurs/rédacteur."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">5. Pourquoi <code>say(&amp;message)</code> compile-t-il, alors que <code>say</code> attend un <code>&amp;str</code> ?</p>
+  <ol>
+    <li><button>&amp;String se convertit en &amp;str</button></li>
+    <li><button>say accepte n'importe quel type</button></li>
+    <li><button>message est déjà un &amp;str</button></li>
+    <li><button>le &amp; copie la chaîne</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : c'est la deref coercion." data-ko="Non. message est un String, &amp;message un &amp;String, et Rust convertit automatiquement."></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">6. Quel est le type du littéral <code>"Acheter du pain"</code> ?</p>
+  <ol>
+    <li><button><code>String</code></button></li>
+    <li><button><code>&amp;String</code></button></li>
+    <li><button><code>char</code></button></li>
+    <li><button><code>&amp;str</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : une slice qui pointe dans le binaire lui-même." data-ko="Non. Un littéral n'est possédé par aucune variable : c'est une vue."></p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q">7. Si <code>args</code> est un <code>Vec&lt;String&gt;</code>, quel est le type de <code>&amp;args[2..]</code> ?</p>
+  <ol>
+    <li><button><code>Vec&lt;String&gt;</code></button></li>
+    <li><button><code>&amp;[String]</code></button></li>
+    <li><button><code>&amp;str</code></button></li>
+    <li><button><code>String</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : une slice de String, sans copie." data-ko="Non. &amp;[..] sur un Vec donne une vue sur une portion du Vec."></p>
+</div>
+
+<p class="quiz-score"></p>
+
+<h2>6. À toi : la liste de tâches empruntée</h2>
+<p>Pars de ton <code>tasks/src/main.rs</code> de la leçon 1 et fais-le évoluer.</p>
+<ol>
+  <li>Ajoute ces deux fonctions. Choisir les types des paramètres, c'est tout l'exercice : ils sont donnés, à toi de comprendre pourquoi.
+<pre>fn add_task(tasks: &amp;mut Vec&lt;String&gt;, description: &amp;str) {
+    todo!()
+}
+
+fn print_tasks(tasks: &amp;[String]) {
+    todo!()
+}</pre></li>
+  <li>Dans le bras <code>"add"</code>, crée une liste vide avec <code>let mut tasks = Vec::new();</code>, ajoute chaque description avec <code>add_task</code>, puis affiche la liste avec <code>print_tasks</code>.</li>
+  <li>Écris les erreurs sur stderr avec <code>eprintln!</code>, et affiche <code>Added:</code> plutôt que <code>Adding:</code>.</li>
+</ol>
+<p>Outils utiles, pas encore vus :</p>
+<ul>
+  <li><code>for task in tasks { … }</code> parcourt une slice ; avec <code>tasks: &amp;[String]</code>, chaque <code>task</code> est un <code>&amp;String</code>.</li>
+  <li><code>tasks.is_empty()</code> et <code>tasks.push(valeur)</code>, comme <code>length === 0</code> et <code>push</code> en TS.</li>
+  <li><code>&amp;[]</code> est une slice vide, pratique pour <code>list</code> tant qu'on n'a pas de fichier.</li>
+</ul>
+<ul class="checklist">
+  <li><label><input type="checkbox"> <span><code>cargo run -- add "Acheter du pain" "Appeler Paul"</code> → deux lignes <code>Added: …</code>, puis <code>- Acheter du pain</code> et <code>- Appeler Paul</code></span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- add 2&gt;/dev/null</code> n'affiche <strong>rien</strong> (l'erreur part bien sur stderr)</span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- list</code> → <code>(no tasks yet)</code>, affiché par <code>print_tasks</code></span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- foo 2&gt;/dev/null</code> n'affiche rien</span></label></li>
+  <li><label><input type="checkbox"> <span>Aucun <code>.clone()</code> dans ton code</span></label></li>
+  <li><label><input type="checkbox"> <span>Tu sais expliquer pourquoi <code>add_task</code> accepte un <code>&amp;String</code> alors qu'elle attend un <code>&amp;str</code></span></label></li>
+</ul>
+
+<details>
+  <summary>Indice 1 : récupérer toutes les descriptions</summary>
+  <p><code>let descriptions = &amp;args[2..];</code> donne une slice qui contient tout ce qui suit <code>add</code>. Elle est vide si l'utilisateur n'a rien donné, et <code>[2..]</code> ne panique pas quand <code>args</code> a exactement deux éléments.</p>
+</details>
+<details>
+  <summary>Indice 2 : passer d'un <code>&amp;str</code> à un <code>String</code></summary>
+  <p>Le <code>Vec</code> stocke des <code>String</code> (il les possède), mais <code>add_task</code> reçoit un <code>&amp;str</code> (une vue). Il faut donc créer une chaîne possédée : <code>description.to_string()</code>.</p>
+</details>
+<details>
+  <summary>Solution (après avoir essayé)</summary>
+<pre>use std::env;
+
+fn main() {
+    let args: Vec&lt;String&gt; = env::args().collect();
+
+    match args.get(1) {
+        None =&gt; println!("{}", usage()),
+        Some(command) =&gt; match command.as_str() {
+            "add" =&gt; {
+                let descriptions = &amp;args[2..];
+                if descriptions.is_empty() {
+                    eprintln!("Error: missing task description");
+                } else {
+                    let mut tasks = Vec::new();
+                    for description in descriptions {
+                        add_task(&amp;mut tasks, description);
+                        println!("Added: {description}");
+                    }
+                    print_tasks(&amp;tasks);
+                }
+            }
+            "list" =&gt; print_tasks(&amp;[]),
+            other =&gt; eprintln!("Unknown command: {other}"),
+        },
+    }
+}
+
+fn add_task(tasks: &amp;mut Vec&lt;String&gt;, description: &amp;str) {
+    tasks.push(description.to_string());
+}
+
+fn print_tasks(tasks: &amp;[String]) {
+    if tasks.is_empty() {
+        println!("(no tasks yet)");
+    }
+    for task in tasks {
+        println!("- {task}");
+    }
+}
+
+fn usage() -&gt; String {
+    String::from("Usage: tasks &lt;add|list&gt; [args]")
+}</pre>
+</details>
+
+<div class="note">
+  <p><strong>Pour aller plus loin.</strong> Essaie <code>fn add_task(tasks: Vec&lt;String&gt;, …)</code> sans <code>&amp;mut</code>, et lis l'erreur au deuxième tour de boucle. Puis essaie <code>print_tasks(&amp;tasks)</code> pendant que tu tiens un <code>&amp;mut tasks</code> dans une variable. Ces deux erreurs sont les plus fréquentes du borrow checker.</p>
+</div>
+
+<h2>Source principale</h2>
+<div class="source">
+  <p><a href="https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html"><em>The Rust Programming Language</em>, chapitre 4 « Understanding Ownership »</a>. C'est le chapitre le plus important du livre pour toi : ses schémas pile/tas montrent ce qui se passe en mémoire lors d'un move. Lis 4.1 à 4.3, puis fais les exercices <code>move_semantics</code> de <a href="https://github.com/rust-lang/rustlings">Rustlings</a> pour la pratique espacée.</p>
+</div>
+
+<div class="note">
+  <p><strong>Une erreur du borrow checker que tu ne comprends pas ?</strong> Colle-la à Claude dans le terminal avec ton code. Ce sont les erreurs les plus déroutantes au début, et chacune s'explique avec les règles de cette page.</p>
+</div>
+
+<nav class="lesson-nav">
+  <a href="0001-premier-cli-tasks.html">← Leçon 1 : squelette de tasks</a>
+  <span><a href="0003-structs-et-enums.html">Leçon 3 : structs et enums →</a> · <a href="../reference/ts-vers-rust.html">Fiche TS → Rust</a></span>
+</nav>
+
+</main>
+</body>
+</html>

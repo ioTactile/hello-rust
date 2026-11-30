@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fiche TS vers Rust</title>
+  <link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson">
+  <div class="kicker">Fiche de référence · mise à jour à chaque leçon</div>
+  <h1>TypeScript → Rust</h1>
+  <p class="lede">Les équivalences vues jusqu'ici, à garder sous la main.</p>
+</header>
+
+<h2>Outillage</h2>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>npm init</code></td><td><code>cargo new &lt;nom&gt;</code></td></tr>
+  <tr><td><code>package.json</code> / lockfile</td><td><code>Cargo.toml</code> / <code>Cargo.lock</code></td></tr>
+  <tr><td><code>npm install pkg</code></td><td><code>cargo add pkg</code></td></tr>
+  <tr><td><code>tsc --noEmit</code></td><td><code>cargo check</code></td></tr>
+  <tr><td><code>npm start -- args</code></td><td><code>cargo run -- args</code></td></tr>
+</table></div>
+
+<h2>Variables et types</h2>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>const x = 5</code></td><td><code>let x = 5;</code> (immuable, en profondeur)</td></tr>
+  <tr><td><code>let x = 5</code></td><td><code>let mut x = 5;</code></td></tr>
+  <tr><td>—</td><td><code>let x = x.trim();</code> shadowing (nouveau binding, type libre)</td></tr>
+  <tr><td><code>number</code></td><td><code>i32</code> · <code>u64</code> · <code>usize</code> · <code>f64</code></td></tr>
+  <tr><td><code>boolean</code></td><td><code>bool</code></td></tr>
+  <tr><td><code>string</code></td><td><code>String</code> (possédée) · <code>&amp;str</code> (empruntée)</td></tr>
+  <tr><td><code>T[]</code></td><td><code>Vec&lt;T&gt;</code></td></tr>
+  <tr><td><code>T | undefined</code></td><td><code>Option&lt;T&gt;</code> = <code>Some(v)</code> | <code>None</code></td></tr>
+  <tr><td><code>void</code></td><td><code>()</code> (unit)</td></tr>
+</table></div>
+
+<h2>Fonctions et contrôle</h2>
+<pre>fn double(n: i32) -&gt; i32 {
+    n * 2                       <span class="cmt">// dernière expression, sans ; = retour</span>
+}
+
+let label = if ok { "oui" } else { "non" };   <span class="cmt">// if est une expression</span>
+
+match value {                   <span class="cmt">// switch exhaustif</span>
+    Some(v) =&gt; println!("{v}"),
+    None =&gt; eprintln!("rien"),
+}
+
+match s.as_str() {              <span class="cmt">// String → &amp;str pour comparer aux littéraux</span>
+    "add" =&gt; {}
+    other =&gt; {}                 <span class="cmt">// capture le reste, comme default:</span>
+}</pre>
+
+<h2>Arguments de ligne de commande</h2>
+<pre>use std::env;
+let args: Vec&lt;String&gt; = env::args().collect();   <span class="cmt">// args[0] = chemin du binaire</span>
+let cmd: Option&lt;&amp;String&gt; = args.get(1);          <span class="cmt">// None si absent, jamais de panique</span></pre>
+
+<h2>Sortie</h2>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>console.log(`x = ${x}`)</code></td><td><code>println!("x = {x}");</code></td></tr>
+  <tr><td><code>console.error(...)</code></td><td><code>eprintln!(...)</code></td></tr>
+  <tr><td><code>throw new Error("TODO")</code></td><td><code>todo!()</code></td></tr>
+</table></div>
+
+<h2>Ownership et emprunts</h2>
+<div class="table-wrap"><table>
+  <tr><th>Code</th><th>Effet</th></tr>
+  <tr><td><code>let b = a;</code> (<code>String</code>, <code>Vec</code>…)</td><td>move : <code>a</code> devient inutilisable (E0382)</td></tr>
+  <tr><td><code>let b = a;</code> (<code>i32</code>, <code>bool</code>, <code>char</code>…)</td><td>copie (trait <code>Copy</code>), <code>a</code> reste valide</td></tr>
+  <tr><td><code>let b = a.clone();</code></td><td>copie profonde explicite</td></tr>
+  <tr><td><code>f(a)</code> avec <code>fn f(x: String)</code></td><td>move dans la fonction</td></tr>
+  <tr><td><code>f(&amp;a)</code> avec <code>fn f(x: &amp;str)</code></td><td>emprunt en lecture, <code>a</code> reste propriétaire</td></tr>
+  <tr><td><code>f(&amp;mut a)</code> avec <code>fn f(x: &amp;mut Vec&lt;T&gt;)</code></td><td>emprunt exclusif en écriture</td></tr>
+</table></div>
+<p><strong>Règles :</strong> un seul propriétaire ; libération à la fin de sa portée ; à un instant donné, <em>un</em> <code>&amp;mut</code> <em>ou</em> plusieurs <code>&amp;</code> ; une référence ne survit jamais à son propriétaire.</p>
+<div class="table-wrap"><table>
+  <tr><th>Possède</th><th>Vue (slice)</th><th>Vue → possédé</th></tr>
+  <tr><td><code>String</code></td><td><code>&amp;str</code> (littéraux inclus)</td><td><code>s.to_string()</code></td></tr>
+  <tr><td><code>Vec&lt;T&gt;</code></td><td><code>&amp;[T]</code>, ex. <code>&amp;v[2..]</code></td><td><code>s.to_vec()</code></td></tr>
+</table></div>
+<p>Paramètres : préférer <code>&amp;str</code> et <code>&amp;[T]</code>. <code>&amp;String</code> → <code>&amp;str</code> et <code>&amp;Vec&lt;T&gt;</code> → <code>&amp;[T]</code> se font tout seuls (deref coercion).</p>
+
+<h2>Structs, enums, méthodes</h2>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>interface Task { … }</code> + objet</td><td><code>struct Task { description: String, done: bool }</code></td></tr>
+  <tr><td>union discriminée <code>{ kind: "add"; … } | …</code></td><td><code>enum Command { Add(Vec&lt;String&gt;), List, … }</code></td></tr>
+  <tr><td><code>class</code> avec méthodes</td><td><code>struct</code> (données) + <code>impl</code> (comportement)</td></tr>
+  <tr><td><code>new Task("x")</code></td><td><code>Task::new("x")</code> (convention, pas un mot-clé)</td></tr>
+  <tr><td><code>this</code></td><td><code>&amp;self</code> lecture · <code>&amp;mut self</code> écriture · <code>self</code> consomme</td></tr>
+  <tr><td><code>const _: never = x</code></td><td><code>match</code> exhaustif (E0004 si une variante manque)</td></tr>
+  <tr><td><code>console.log(obj)</code></td><td><code>#[derive(Debug)]</code> + <code>{:?}</code> / <code>{:#?}</code></td></tr>
+  <tr><td>template literal</td><td><code>format!("[{mark}] {}", x)</code> → <code>String</code></td></tr>
+  <tr><td><code>arr.forEach((x, i) =&gt; …)</code></td><td><code>for (i, x) in v.iter().enumerate()</code></td></tr>
+</table></div>
+<p><code>Self</code> = le type du bloc <code>impl</code>. Champs possédés (<code>String</code>, <code>Vec</code>) dans les structs et enums : pas de lifetime à annoter.</p>
+
+<h2>Erreurs et fichiers</h2>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>throw</code> / <code>try … catch</code></td><td><code>Result&lt;T, E&gt;</code> = <code>Ok(v)</code> | <code>Err(e)</code>, traité avec <code>match</code></td></tr>
+  <tr><td>laisser remonter l'exception</td><td><code>expr?</code> : renvoie l'<code>Err</code> (converti par <code>from</code>) depuis la fonction</td></tr>
+  <tr><td><code>a?.b</code></td><td><code>expr?</code> sur une <code>Option</code>, dans une fonction qui renvoie <code>Option</code></td></tr>
+  <tr><td><code>catch (e: unknown)</code></td><td><code>Box&lt;dyn Error&gt;</code> : « n'importe quelle erreur »</td></tr>
+  <tr><td>crash non rattrapé</td><td><code>.unwrap()</code> / <code>.expect("…")</code> : panique sur <code>Err</code></td></tr>
+  <tr><td><code>parseInt(s)</code> → <code>NaN</code></td><td><code>s.parse::&lt;usize&gt;()</code> → <code>Result</code></td></tr>
+  <tr><td><code>readFileSync(p, "utf8")</code></td><td><code>fs::read_to_string(p)?</code></td></tr>
+  <tr><td><code>writeFileSync(p, s)</code></td><td><code>fs::write(p, s)?</code> (crée ou remplace)</td></tr>
+  <tr><td><code>process.exit(1)</code></td><td><code>std::process::exit(1)</code></td></tr>
+</table></div>
+<pre>match fs::read_to_string(path) {
+    Ok(text) =&gt; text,
+    Err(e) if e.kind() == ErrorKind::NotFound =&gt; …,   <span class="cmt">// match guard</span>
+    Err(e) =&gt; return Err(e.into()),
+}
+opt.ok_or(err)?                 <span class="cmt">// Option → Result</span>
+if let Err(e) = run() { eprintln!("Error: {e}"); process::exit(1); }
+match n { Ok(0) | Err(_) =&gt; …, Ok(n) =&gt; … }        <span class="cmt">// | et valeur dans un motif</span></pre>
+<p><code>v.get(i)</code> / <code>v.get_mut(i)</code> → <code>Option</code>, jamais de panique ; <code>v[i]</code> panique hors limites. <code>0usize - 1</code> panique en debug.</p>
+
+<h2>Tests</h2>
+<div class="table-wrap"><table>
+  <tr><th>Vitest / Jest</th><th>Rust</th></tr>
+  <tr><td><code>main.test.ts</code></td><td><code>#[cfg(test)] mod tests { use super::*; … }</code> en bas du fichier</td></tr>
+  <tr><td><code>it("…", () =&gt; …)</code></td><td><code>#[test] fn nom_descriptif() { … }</code></td></tr>
+  <tr><td><code>expect(x).toBe(true)</code></td><td><code>assert!(x)</code></td></tr>
+  <tr><td><code>expect(a).toEqual(b)</code></td><td><code>assert_eq!(obtenu, attendu)</code> (exige <code>#[derive(Debug, PartialEq)]</code>)</td></tr>
+  <tr><td><code>toMatchObject</code></td><td><code>assert!(matches!(x, Command::Invalid(_)))</code></td></tr>
+  <tr><td><code>expect(fn).toThrow()</code></td><td><code>#[should_panic]</code></td></tr>
+  <tr><td><code>npx vitest -t parse</code></td><td><code>cargo test parse</code></td></tr>
+</table></div>
+<p>Un test peut renvoyer <code>Result&lt;(), Box&lt;dyn Error&gt;&gt;</code> pour utiliser <code>?</code>. Les tests tournent en parallèle : aucun fichier partagé.</p>
+
+<p><a href="../lessons/0001-premier-cli-tasks.html">← Leçon 1</a> · <a href="../lessons/0002-ownership-et-emprunts.html">Leçon 2</a> · <a href="../lessons/0003-structs-et-enums.html">Leçon 3</a> · <a href="../lessons/0004-fichiers-et-erreurs.html">Leçon 4</a> · <a href="../lessons/0005-tests.html">Leçon 5</a></p>
+
+</main>
+</body>
+</html>

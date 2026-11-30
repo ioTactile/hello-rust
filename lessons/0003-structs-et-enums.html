@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leçon 3 · Structs et enums</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<header class="lesson">
+  <div class="kicker">Rust depuis TypeScript · Leçon 3 · ~55 min</div>
+  <h1>Modéliser une tâche et une commande</h1>
+  <p class="lede">Une <code>struct</code> pour ce qui a <em>plusieurs champs</em>, une <code>enum</code> pour ce qui est <em>l'une de plusieurs formes</em>, et <code>impl</code> pour leur donner des méthodes.</p>
+</header>
+
+<p><strong>À la fin de cette leçon</strong>, <code>tasks</code> ne manipule plus de simples chaînes : il transforme les arguments en une <code>Command</code>, puis affiche des <code>Task</code>.</p>
+<pre>$ cargo run -- add "Acheter du pain" "Appeler Paul"
+Added: Acheter du pain
+Added: Appeler Paul
+1. [ ] Acheter du pain
+2. [ ] Appeler Paul</pre>
+
+<h2>0. Échauffement</h2>
+<p>De mémoire. Ces questions reviennent sur la <a href="0002-ownership-et-emprunts.html">leçon 2</a>, dont tu auras besoin ici.</p>
+
+<div class="quiz" data-answer="1">
+  <p class="q">A. Avec <code>fn f(v: Vec&lt;String&gt;)</code>, que donne <code>f(list); f(list);</code> ?</p>
+  <ol>
+    <li><button>erreur : valeur déjà déplacée</button></li>
+    <li><button>affiche 1 deux fois</button></li>
+    <li><button>erreur : list non mutable</button></li>
+    <li><button>affiche 1 puis 0</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : E0382, le premier appel a pris la propriété de list." data-ko="Non. Que devient list quand on la passe par valeur à f ?"></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">B. Quel type de paramètre préférer pour une fonction qui lit une chaîne ?</p>
+  <ol>
+    <li><button><code>String</code></button></li>
+    <li><button><code>&amp;String</code></button></li>
+    <li><button><code>&amp;str</code></button></li>
+    <li><button><code>&amp;mut String</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : il accepte les littéraux et les &amp;String (deref coercion)." data-ko="Non. Cherche la vue la plus générale, en lecture seule."></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">C. Que vaut <code>&amp;args[2..]</code> quand <code>args</code> contient exactement 2 éléments ?</p>
+  <ol>
+    <li><button>panique, index hors limites</button></li>
+    <li><button>renvoie None, sans paniquer</button></li>
+    <li><button>erreur à la compilation</button></li>
+    <li><button>une slice vide <code>&amp;[String]</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : l'intervalle 2.. commence pile à la fin, il est vide." data-ko="Non. L'index 2 est la fin exacte du Vec, pas au-delà."></p>
+</div>
+
+<h2>1. <code>struct</code> : une interface qui porte les données</h2>
+<p>Une struct regroupe plusieurs valeurs liées, chacune nommée pour qu'on sache ce qu'elle représente.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch05-01-defining-structs.html">[Book 5.1]</a></sup> C'est l'équivalent d'une <code>interface</code> TS, sauf qu'en Rust la définition sert aussi à construire la valeur :</p>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><pre>interface Task {
+  description: string;
+  done: boolean;
+}
+const t: Task = {
+  description: "Pain",
+  done: false,
+};</pre></td><td><pre>struct Task {
+    description: String,
+    done: bool,
+}
+let t = Task {
+    description: String::from("Pain"),
+    done: false,
+};</pre></td></tr>
+</table></div>
+<p>Le raccourci <code>{ description, done }</code> existe aussi quand une variable porte le même nom que le champ (<em>field init shorthand</em>).<sup class="cite"><a href="https://doc.rust-lang.org/book/ch05-01-defining-structs.html#using-the-field-init-shorthand">[Book 5.1]</a></sup> Le champ est un <code>String</code>, pas un <code>&amp;str</code> : la tâche <em>possède</em> sa description, ce qui évite qu'elle dépende d'une autre variable.</p>
+<p>Pour afficher une struct avec <code>println!</code>, ajoute <code>#[derive(Debug)]</code> au-dessus de sa définition, puis utilise <code>{:?}</code>, ou <code>{:#?}</code> pour une sortie sur plusieurs lignes.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch05-02-example-structs.html#adding-functionality-with-derived-traits">[Book 5.2]</a></sup> C'est ton <code>console.log(obj)</code> de débogage.</p>
+<pre>#[derive(Debug)]
+struct Task { description: String, done: bool }
+
+println!("{t:?}");   <span class="cmt">// Task { description: "Pain", done: false }</span></pre>
+
+<h2>2. <code>impl</code> : les méthodes, et l'ownership de <code>self</code></h2>
+<p>Rust n'a pas de <code>class</code>. Les données vont dans la <code>struct</code>, le comportement dans un bloc <code>impl</code> séparé. Toutes les fonctions d'un bloc <code>impl</code> sont des <em>fonctions associées</em> au type, et dans ce bloc, <code>Self</code> est un alias du type.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch05-03-method-syntax.html#associated-functions">[Book 5.3]</a></sup></p>
+<pre>impl Task {
+    fn new(description: &amp;str) -&gt; Self {         <span class="cmt">// pas de self : Task::new("…")</span>
+        Self { description: description.to_string(), done: false }
+    }
+
+    fn render(&amp;self) -&gt; String {                 <span class="cmt">// lit : task.render()</span>
+        let mark = if self.done { "x" } else { " " };
+        format!("[{mark}] {}", self.description)
+    }
+
+    fn complete(&amp;mut self) {                     <span class="cmt">// modifie : task.complete()</span>
+        self.done = true;
+    }
+}</pre>
+<p>Il n'y a pas de mot-clé <code>constructor</code> : <code>new</code> est une simple convention, pas un nom spécial.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch05-03-method-syntax.html#associated-functions">[Book 5.3]</a></sup> Comme <code>String::from</code>, on l'appelle avec <code>::</code> sur le type.</p>
+<p>Le premier paramètre d'une méthode, c'est <code>this</code>… mais avec les règles de la leçon 2. <code>&amp;self</code> est un raccourci pour <code>self: &amp;Self</code>, et une méthode qui modifie l'instance prend <code>&amp;mut self</code>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch05-03-method-syntax.html#method-syntax">[Book 5.3]</a></sup></p>
+<div class="table-wrap"><table>
+  <tr><th>Premier paramètre</th><th>La méthode…</th><th>Exemple</th></tr>
+  <tr><td><code>&amp;self</code></td><td>emprunte l'instance en lecture</td><td><code>render</code></td></tr>
+  <tr><td><code>&amp;mut self</code></td><td>emprunte l'instance en écriture (exclusif)</td><td><code>complete</code></td></tr>
+  <tr><td><code>self</code></td><td>prend la propriété : l'instance est consommée</td><td>rare, pour transformer</td></tr>
+  <tr><td>(aucun)</td><td>fonction associée, appelée sur le type</td><td><code>Task::new</code></td></tr>
+</table></div>
+<p><code>format!</code> fonctionne comme <code>println!</code>, mais renvoie le <code>String</code> au lieu de l'afficher : c'est ton template literal.</p>
+
+<h2>3. <code>enum</code> : une union discriminée qui porte des données</h2>
+<p>Là où une struct regroupe des champs, une enum dit qu'une valeur est <em>l'une</em> des variantes d'un ensemble.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch06-01-defining-an-enum.html">[Book 6.1]</a></sup> Les enums de Rust ne sont pas les <code>enum</code> de TS : chaque variante peut porter ses propres données.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch06-01-defining-an-enum.html#enum-values">[Book 6.1]</a></sup> Leur vrai équivalent TS, c'est l'<a href="https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions">union discriminée</a> :</p>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><pre>type Command =
+  | { kind: "add"; descriptions: string[] }
+  | { kind: "list" }
+  | { kind: "help" }
+  | { kind: "unknown"; name: string };</pre></td><td><pre>enum Command {
+    Add(Vec&lt;String&gt;),
+    List,
+    Help,
+    Unknown(String),
+}</pre></td></tr>
+</table></div>
+<p>Pas besoin d'un champ <code>kind</code> : la variante <em>est</em> le discriminant. Et le nom de chaque variante devient une fonction qui construit la valeur<sup class="cite"><a href="https://doc.rust-lang.org/book/ch06-01-defining-an-enum.html#enum-values">[Book 6.1]</a></sup> : <code>Command::Unknown(String::from("foo"))</code>.</p>
+<p>Tu connais déjà une enum : <code>Option&lt;T&gt;</code>, avec ses variantes <code>Some(T)</code> et <code>None</code>.</p>
+<p>On ouvre une enum avec <code>match</code>, qui est <em>exhaustif</em> : il faut couvrir toutes les possibilités pour que le code compile.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch06-02-match.html#matches-are-exhaustive">[Book 6.2]</a></sup> En TS, tu obtiens ça avec l'astuce <code>const _: never = cmd</code> dans le <code>default</code>. En Rust, c'est intégré :</p>
+<pre>match command {
+    Command::Add(descriptions) =&gt; { /* descriptions : Vec&lt;String&gt; */ }
+    Command::List =&gt; {}
+}
+<span class="cmt">// error[E0004]: non-exhaustive patterns: `Command::Help` not covered</span></pre>
+<p>Ajoute une variante plus tard (<code>Done(usize)</code>, par exemple) et le compilateur te montrera chaque <code>match</code> à compléter. Pour un CLI qui grandit, c'est précieux.</p>
+
+<h2>4. Séparer l'analyse de l'exécution</h2>
+<p>Aujourd'hui, ton <code>main</code> mélange deux choses : comprendre les arguments et agir. On va les séparer. Une fonction <code>Command::parse</code> transforme le <code>&amp;[String]</code> brut en une <code>Command</code> typée, puis <code>main</code> fait un <code>match</code> sur la commande. Une fois l'analyse faite, plus aucune chaîne magique comme <code>"add"</code> ne circule dans le reste du programme.</p>
+<div class="note">
+  <p><strong>Pourquoi <code>Add(Vec&lt;String&gt;)</code> et pas <code>Add(&amp;[String])</code> ?</strong> Une enum peut contenir une référence, mais il faut alors annoter sa <em>durée de vie</em> (lifetime), qu'on verra plus tard. En possédant ses données, <code>Command</code> est autonome, au prix d'une copie : <code>args[2..].to_vec()</code> copie la slice dans un nouveau <code>Vec</code>. Pour quelques arguments de ligne de commande, ce coût est négligeable.</p>
+</div>
+<p>Dernier outil : <code>tasks.iter().enumerate()</code> donne des paires <code>(index, élément)</code>, comme <code>tasks.forEach((task, index) =&gt; …)</code>. On s'en sert pour numéroter la liste.</p>
+
+<h2>5. Vérifie tes acquis</h2>
+
+<div class="quiz" data-answer="2">
+  <p class="q">1. « Une commande est soit <code>add</code>, soit <code>list</code>, soit <code>help</code> » : quel outil choisir ?</p>
+  <ol>
+    <li><button><code>struct</code></button></li>
+    <li><button><code>enum</code></button></li>
+    <li><button><code>trait</code></button></li>
+    <li><button><code>impl</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : « l'une de plusieurs formes », c'est une enum. « Plusieurs champs à la fois », c'est une struct." data-ko="Non. Est-ce « plusieurs champs à la fois » ou « l'une de plusieurs formes » ?"></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">2. Dans <code>fn render(&amp;self)</code>, qu'est-ce que <code>&amp;self</code> ?</p>
+  <ol>
+    <li><button>une copie de l'instance</button></li>
+    <li><button>un emprunt exclusif modifiable</button></li>
+    <li><button>le type Task lui-même</button></li>
+    <li><button>un emprunt de l'instance</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : self: &amp;Self, un emprunt en lecture seule." data-ko="Non. Le &amp; de &amp;self veut dire la même chose qu'en leçon 2."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">3. Comment créer une tâche avec la fonction <code>new</code> définie dans <code>impl Task</code> ?</p>
+  <ol>
+    <li><button><code>Task.new("x")</code></button></li>
+    <li><button><code>new Task("x")</code></button></li>
+    <li><button><code>Task::new("x")</code></button></li>
+    <li><button><code>task.new("x")</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : une fonction associée sans self s'appelle sur le type, avec ::." data-ko="Non. new n'a pas de paramètre self : on l'appelle sur le type, comme String::from."></p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q">4. Un <code>match</code> sur <code>Command</code> oublie la variante <code>Help</code>. Que se passe-t-il ?</p>
+  <ol>
+    <li><button>compile, Help est ignoré</button></li>
+    <li><button>erreur : motifs non exhaustifs</button></li>
+    <li><button>panique quand c'est Help</button></li>
+    <li><button>avertissement seulement, puis compile</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : E0004, et le compilateur nomme la variante oubliée." data-ko="Non. En Rust, un match doit couvrir tous les cas pour compiler."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">5. <code>fn complete(&amp;self) { self.done = true; }</code></p>
+  <ol>
+    <li><button>erreur : il faut &amp;mut self</button></li>
+    <li><button>compile et modifie la tâche</button></li>
+    <li><button>compile mais ne fait rien</button></li>
+    <li><button>erreur : le champ est privé</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : E0594, on ne peut pas modifier à travers un emprunt en lecture." data-ko="Non. Peut-on modifier une valeur qu'on a seulement empruntée avec &amp; ?"></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">6. Pourquoi la variante est-elle <code>Add(Vec&lt;String&gt;)</code> plutôt que <code>Add(&amp;[String])</code> ?</p>
+  <ol>
+    <li><button>les enums refusent toute référence</button></li>
+    <li><button>un Vec est plus rapide</button></li>
+    <li><button>&amp;[String] n'existe pas dans enum</button></li>
+    <li><button>l'enum possède alors ses données</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : pas de référence, donc pas de lifetime à annoter, au prix d'une copie." data-ko="Non. Une référence est possible, mais elle demande une annotation de lifetime."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">7. <code>println!("{t:?}")</code> sur une struct <em>sans</em> <code>#[derive(Debug)]</code> :</p>
+  <ol>
+    <li><button>affiche tous les champs</button></li>
+    <li><button>affiche une adresse mémoire</button></li>
+    <li><button>erreur : Debug non implémenté</button></li>
+    <li><button>affiche seulement le nom</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : E0277, et le compilateur suggère d'ajouter #[derive(Debug)]." data-ko="Non. Rust n'a pas d'affichage par défaut : il faut le demander."></p>
+</div>
+
+<p class="quiz-score"></p>
+
+<h2>6. À toi : <code>Task</code> et <code>Command</code></h2>
+<p>Pars de ton code de la leçon 2. Avance étape par étape, avec <code>cargo check</code> entre chaque.</p>
+<ol>
+  <li>Définis <code>struct Task</code> (<code>description: String</code>, <code>done: bool</code>) avec <code>#[derive(Debug)]</code>, et son <code>impl</code> avec <code>new(description: &amp;str) -&gt; Self</code> et <code>render(&amp;self) -&gt; String</code>.</li>
+  <li>Change <code>print_tasks</code> pour qu'elle prenne un <code>&amp;[Task]</code> et numérote les lignes : <code>1. [ ] Acheter du pain</code>. Supprime <code>add_task</code> : <code>tasks.push(Task::new(description))</code> la remplace.</li>
+  <li>Définis <code>enum Command</code> (<code>Add(Vec&lt;String&gt;)</code>, <code>List</code>, <code>Help</code>, <code>Unknown(String)</code>) et <code>Command::parse(args: &amp;[String]) -&gt; Self</code>. Sans argument, la commande est <code>Help</code>.</li>
+  <li>Réécris <code>main</code> : <code>match Command::parse(&amp;args) { … }</code>, un bras par variante. Il ne doit plus y avoir aucun <code>"add"</code> ni <code>"list"</code> dans <code>main</code>.</li>
+</ol>
+<ul class="checklist">
+  <li><label><input type="checkbox"> <span><code>cargo run -- add "Acheter du pain" "Appeler Paul"</code> → deux <code>Added: …</code>, puis <code>1. [ ] Acheter du pain</code> et <code>2. [ ] Appeler Paul</code></span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run</code> et <code>cargo run -- help</code> → <code>Usage: tasks &lt;add|list|help&gt; [args]</code></span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- list</code> → <code>(no tasks yet)</code> sur <strong>stdout</strong> : c'est un résultat normal, pas une erreur</span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- add 2&gt;/dev/null</code> et <code>cargo run -- foo 2&gt;/dev/null</code> n'affichent rien</span></label></li>
+  <li><label><input type="checkbox"> <span>Supprime temporairement le bras <code>Command::Help</code> de <code>main</code> et lis l'erreur E0004, puis remets-le</span></label></li>
+  <li><label><input type="checkbox"> <span>Ajoute <code>println!("{:#?}", tasks);</code> après la boucle, observe, puis retire-le</span></label></li>
+</ul>
+
+<details>
+  <summary>Indice 1 : <code>Command::parse</code></summary>
+  <p>C'est ton ancien <code>match</code> imbriqué, mais chaque bras <em>renvoie</em> une variante au lieu d'agir : <code>"list" =&gt; Command::List</code>, <code>other =&gt; Command::Unknown(other.to_string())</code>. Le <code>match</code> est la dernière expression de la fonction, donc sa valeur est renvoyée.</p>
+</details>
+<details>
+  <summary>Indice 2 : le bras <code>Add</code> dans <code>main</code></summary>
+  <p><code>Command::Add(descriptions) =&gt; { … }</code> : <code>descriptions</code> est un <code>Vec&lt;String&gt;</code> qui t'appartient. Parcours-le avec <code>for description in &amp;descriptions</code>, et sors tôt avec <code>return;</code> s'il est vide.</p>
+</details>
+<details>
+  <summary>Solution (après avoir essayé)</summary>
+<pre>use std::env;
+
+#[derive(Debug)]
+struct Task {
+    description: String,
+    done: bool,
+}
+
+impl Task {
+    fn new(description: &amp;str) -&gt; Self {
+        Self {
+            description: description.to_string(),
+            done: false,
+        }
+    }
+
+    fn render(&amp;self) -&gt; String {
+        let mark = if self.done { "x" } else { " " };
+        format!("[{mark}] {}", self.description)
+    }
+}
+
+enum Command {
+    Add(Vec&lt;String&gt;),
+    List,
+    Help,
+    Unknown(String),
+}
+
+impl Command {
+    fn parse(args: &amp;[String]) -&gt; Self {
+        match args.get(1) {
+            None =&gt; Command::Help,
+            Some(name) =&gt; match name.as_str() {
+                "add" =&gt; Command::Add(args[2..].to_vec()),
+                "list" =&gt; Command::List,
+                "help" =&gt; Command::Help,
+                other =&gt; Command::Unknown(other.to_string()),
+            },
+        }
+    }
+}
+
+fn main() {
+    let args: Vec&lt;String&gt; = env::args().collect();
+
+    match Command::parse(&amp;args) {
+        Command::Add(descriptions) =&gt; {
+            if descriptions.is_empty() {
+                eprintln!("Error: missing task description");
+                return;
+            }
+            let mut tasks = Vec::new();
+            for description in &amp;descriptions {
+                tasks.push(Task::new(description));
+                println!("Added: {description}");
+            }
+            print_tasks(&amp;tasks);
+        }
+        Command::List =&gt; print_tasks(&amp;[]),
+        Command::Help =&gt; println!("{}", usage()),
+        Command::Unknown(name) =&gt; eprintln!("Unknown command: {name}"),
+    }
+}
+
+fn print_tasks(tasks: &amp;[Task]) {
+    if tasks.is_empty() {
+        println!("(no tasks yet)");
+    }
+    for (index, task) in tasks.iter().enumerate() {
+        println!("{}. {}", index + 1, task.render());
+    }
+}
+
+fn usage() -&gt; String {
+    String::from("Usage: tasks &lt;add|list|help&gt; [args]")
+}</pre>
+</details>
+
+<div class="note">
+  <p><strong>Pour aller plus loin.</strong> Ajoute la méthode <code>complete(&amp;mut self)</code> et appelle <code>tasks[0].complete();</code> avant l'affichage : la première ligne devient <code>1. [x] …</code>. Remplace ensuite <code>&amp;mut self</code> par <code>&amp;self</code> et lis l'erreur E0594. La commande <code>done</code> arrivera quand les tâches seront enregistrées dans un fichier.</p>
+</div>
+
+<h2>Source principale</h2>
+<div class="source">
+  <p><a href="https://doc.rust-lang.org/book/ch05-00-structs.html"><em>The Rust Programming Language</em>, chapitre 5 « Structs »</a> et <a href="https://doc.rust-lang.org/book/ch06-00-enums.html">chapitre 6 « Enums and Pattern Matching »</a>. Le 6.1 montre une enum <code>Message</code> dont les variantes portent des données de formes différentes (rien, des champs nommés, un <code>String</code>, trois <code>i32</code>) : la meilleure illustration de ce que les enums TS ne savent pas faire. En pratique, les dossiers <code>07_structs</code> et <code>08_enums</code> de <a href="https://github.com/rust-lang/rustlings">Rustlings</a>.</p>
+</div>
+
+<div class="note">
+  <p><strong>Un doute sur le choix struct ou enum pour ton propre domaine ?</strong> Demande à Claude dans le terminal, avec un exemple tiré de ton travail : c'est le genre de question où la discussion aide plus qu'une règle.</p>
+</div>
+
+<nav class="lesson-nav">
+  <a href="0002-ownership-et-emprunts.html">← Leçon 2 : ownership et emprunts</a>
+  <span><a href="0004-fichiers-et-erreurs.html">Leçon 4 : fichiers et erreurs →</a> · <a href="../reference/ts-vers-rust.html">Fiche TS → Rust</a></span>
+</nav>
+
+</main>
+</body>
+</html>

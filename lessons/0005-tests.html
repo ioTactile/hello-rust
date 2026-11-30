@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leçon 5 · Tester tasks</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<header class="lesson">
+  <div class="kicker">Rust depuis TypeScript · Leçon 5 · ~50 min</div>
+  <h1>Prédire, puis tester</h1>
+  <p class="lede">Un test, c'est une prédiction écrite : « cette fonction renvoie <em>exactement</em> ça ». Pour l'écrire, il faut savoir ce que valent un <code>Option</code> et un <code>Result</code>. C'est l'objectif caché de la leçon.</p>
+</header>
+
+<p><strong>À la fin de cette leçon</strong>, <code>cargo test</code> vérifie <code>from_line</code>, <code>Command::parse</code> et l'enregistrement dans un fichier, et tu sais lire un test qui échoue.</p>
+<pre>$ cargo test
+running 8 tests
+........
+test result: ok. 8 passed; 0 failed; …</pre>
+
+<h2>0. Échauffement</h2>
+<p>Ces questions portent sur la <a href="0004-fichiers-et-erreurs.html">leçon 4</a>, mais sous un autre angle. Réponds de mémoire, sans rouvrir la leçon : l'effort de rappel, c'est ce qui fixe la notion.</p>
+
+<div class="quiz" data-answer="2">
+  <p class="q">A. <code>fn first_word(s: &amp;str) -&gt; Option&lt;&amp;str&gt; { let (word, _) = s.split_once(' ')?; Some(word) }</code>. <code>split_once</code> renvoie <code>None</code> si le séparateur est absent. Que vaut <code>first_word("bonjour")</code> ?</p>
+  <ol>
+    <li><button><code>Some("bonjour")</code></button></li>
+    <li><button><code>None</code></button></li>
+    <li><button>une panique</button></li>
+    <li><button>erreur de compilation</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : pas d'espace, split_once donne None, et ? renvoie ce None depuis la fonction." data-ko="Non. Pas d'espace dans « bonjour » : que fait ? quand il reçoit None ?"></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">B. Quelle méthode transforme une <code>Option</code> en <code>Result</code>, <code>None</code> devenant une erreur ?</p>
+  <ol>
+    <li><button><code>.unwrap()</code></button></li>
+    <li><button><code>.into()</code></button></li>
+    <li><button><code>.expect(e)</code></button></li>
+    <li><button><code>.ok_or(e)</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : Some(v) devient Ok(v), None devient Err(e)." data-ko="Non. unwrap et expect paniquent sur None, ils ne renvoient pas de Result."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">C. <code>fn save(…) -&gt; io::Result&lt;()&gt; { …; fs::write(path, content) }</code>, sans <code>?</code> ni <code>Ok(())</code> :</p>
+  <ol>
+    <li><button>compile, write renvoie ce type</button></li>
+    <li><button>erreur, il manque un Ok(())</button></li>
+    <li><button>erreur, il manque un ?</button></li>
+    <li><button>compile, mais l'erreur est ignorée</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : fs::write renvoie io::Result&lt;()&gt;, la dernière expression est directement la valeur de retour, erreur comprise." data-ko="Non. Quel est le type de retour de fs::write ? Et celui de save ?"></p>
+</div>
+
+<h2>1. Un module de tests, dans le même fichier</h2>
+<p>En TS, les tests vivent dans un fichier à part (<code>tasks.test.ts</code>) et passent par Vitest ou Jest. En Rust, l'outil est intégré à Cargo, et les tests unitaires vivent <em>dans le fichier qu'ils testent</em>, dans un module <code>tests</code> :</p>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript (Vitest)</th><th>Rust</th></tr>
+  <tr><td><pre>import { parse } from "./main";
+
+describe("parse", () =&gt; {
+  it("reads the task number", () =&gt; {
+    expect(parse(["done", "2"]))
+      .toEqual({ kind: "done", n: 2 });
+  });
+});</pre></td><td><pre>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_reads_the_task_number() {
+        assert_eq!(
+            Command::parse(&amp;args(&amp;["done", "2"])),
+            Command::Done(2),
+        );
+    }
+}</pre></td></tr>
+</table></div>
+<ul>
+  <li><code>#[test]</code> : un test, c'est une fonction marquée par l'attribut <code>test</code>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-01-writing-tests.html#structuring-test-functions">[Book 11.1]</a></sup> Le nom de la fonction joue le rôle du <code>it("…")</code>.</li>
+  <li><code>#[cfg(test)]</code> : ce module n'est compilé qu'avec <code>cargo test</code>, pas avec <code>cargo build</code>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-03-test-organization.html#the-tests-module-and-cfgtest">[Book 11.3]</a></sup> Ton binaire ne grossit pas.</li>
+  <li><code>use super::*;</code> : <code>tests</code> est un module enfant, il faut y importer le code du module parent.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-01-writing-tests.html#checking-results-with-assert">[Book 11.1]</a></sup> Rien à exporter : Rust permet de tester les fonctions privées.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-03-test-organization.html#private-function-tests">[Book 11.3]</a></sup></li>
+</ul>
+<p>Lancer : <code>cargo test</code>, ou <code>cargo test parse</code> pour ne lancer que les tests dont le nom contient <code>parse</code>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-02-running-tests.html#running-single-tests">[Book 11.2]</a></sup></p>
+
+<h2>2. Les assertions</h2>
+<div class="table-wrap"><table>
+  <tr><th>Vitest</th><th>Rust</th></tr>
+  <tr><td><code>expect(x).toBe(true)</code></td><td><code>assert!(x)</code></td></tr>
+  <tr><td><code>expect(a).toEqual(b)</code></td><td><code>assert_eq!(a, b)</code></td></tr>
+  <tr><td><code>expect(a).not.toEqual(b)</code></td><td><code>assert_ne!(a, b)</code></td></tr>
+  <tr><td><code>expect(x).toMatchObject({ kind: "invalid" })</code></td><td><code>assert!(matches!(x, Command::Invalid(_)))</code></td></tr>
+</table></div>
+<p><strong><code>assert_eq!</code> a deux exigences.</strong> Les valeurs comparées doivent implémenter les traits <code>PartialEq</code> (pour <code>==</code>) et <code>Debug</code> (pour les afficher en cas d'échec). En général, il suffit d'ajouter <code>#[derive(PartialEq, Debug)]</code>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-01-writing-tests.html#testing-equality-with-assert_eq-and-assert_ne">[Book 11.1]</a></sup> Sans <code>PartialEq</code>, Rust ne sait pas comparer deux <code>Task</code> :</p>
+<pre>error[E0369]: binary operation `==` cannot be applied to type `Option&lt;Task&gt;`</pre>
+<p>Un <em>trait</em>, c'est une capacité qu'un type peut avoir, un peu comme une <code>interface</code> TS qu'on implémente. <code>derive</code> l'écrit pour toi. Tu en as déjà rencontré un avec <code>Debug</code>, et la leçon 6 leur est consacrée.</p>
+<p>Quand <code>assert_eq!</code> échoue, il affiche les deux valeurs, ce qui aide à comprendre <em>pourquoi</em>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-01-writing-tests.html#testing-equality-with-assert_eq-and-assert_ne">[Book 11.1]</a></sup> <code>left</code>, c'est la valeur obtenue ; <code>right</code>, celle que tu attendais :</p>
+<pre>assertion `left == right` failed
+  left: Done(2)
+ right: Done(3)</pre>
+<p><a href="https://doc.rust-lang.org/std/macro.matches.html"><code>matches!(valeur, motif)</code></a> renvoie <code>true</code> si la valeur correspond au motif, avec la même syntaxe qu'un bras de <code>match</code>. Pratique quand seule la variante compte, pas le message exact.</p>
+
+<h2>3. Tester <code>Option</code> et <code>Result</code></h2>
+<p>Ce sont des valeurs comme les autres : on les compare directement.</p>
+<pre>assert_eq!(Task::from_line("Bread"), None);
+assert_eq!(Task::from_line("[ ] Bread"), Some(Task::new("Bread")));</pre>
+<p>Un test peut aussi renvoyer <code>Result&lt;(), Box&lt;dyn Error&gt;&gt;</code>, ce qui permet d'utiliser <code>?</code> dans son corps.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-01-writing-tests.html#using-resultt-e-in-tests">[Book 11.1]</a></sup> Si un <code>?</code> rencontre une erreur, le test échoue avec cette erreur. C'est idéal pour tester les fichiers :</p>
+<pre>#[test]
+fn save_then_load_keeps_the_tasks() -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+    let path = env::temp_dir().join("tasks-save-then-load.txt");
+    let path = path.to_str().ok_or("temp path is not UTF-8")?;
+    …
+    Ok(())
+}</pre>
+<p><a href="https://doc.rust-lang.org/std/env/fn.temp_dir.html"><code>env::temp_dir()</code></a> donne le dossier temporaire du système. <code>to_str()</code> renvoie une <code>Option&lt;&amp;str&gt;</code>, car un chemin n'est pas forcément de l'UTF-8 valide. Et voilà <code>ok_or</code> et <code>?</code> qui reviennent.</p>
+<div class="note">
+  <p><strong>Les tests tournent en parallèle</strong>, sur plusieurs threads. Ils ne doivent donc partager aucun état, comme un même fichier.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-02-running-tests.html#running-tests-in-parallel-or-consecutively">[Book 11.2]</a></sup> D'où un nom de fichier unique par test, et jamais <code>tasks.txt</code>, qui contient tes vraies tâches.</p>
+</div>
+
+<h2>4. Vérifie tes acquis</h2>
+
+<div class="quiz" data-answer="2">
+  <p class="q">1. Où placer les tests unitaires de <code>Command::parse</code> ?</p>
+  <ol>
+    <li><button>dans un dossier tests/ obligatoire</button></li>
+    <li><button>dans un module tests du fichier</button></li>
+    <li><button>dans un fichier main.test.rs séparé</button></li>
+    <li><button>dans la fonction main, sous condition</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : #[cfg(test)] mod tests, juste à côté du code testé." data-ko="Non. En Rust, les tests unitaires vivent à côté du code qu'ils testent."></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">2. <code>assert_eq!(a, b)</code> sur deux <code>Command</code>, sans <code>#[derive(PartialEq)]</code> :</p>
+  <ol>
+    <li><button>compare les adresses en mémoire</button></li>
+    <li><button>le test échoue à chaque fois</button></li>
+    <li><button>compare seulement les noms de variantes</button></li>
+    <li><button>erreur de compilation : == indéfini</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : E0369. Pas de comparaison implicite en Rust, il faut la demander." data-ko="Non. Rust ne devine pas comment comparer deux valeurs d'un type à toi."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">3. Un <code>assert_eq!</code> échoue. Qu'affiche <code>cargo test</code> ?</p>
+  <ol>
+    <li><button>les valeurs left et right</button></li>
+    <li><button>seulement le nom du test</button></li>
+    <li><button>la ligne, sans aucune valeur</button></li>
+    <li><button>rien, le test est ignoré</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : la valeur obtenue et la valeur attendue, grâce à Debug." data-ko="Non. C'est justement pour ça que Debug est exigé."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">4. Un test renvoie <code>Result&lt;(), Box&lt;dyn Error&gt;&gt;</code>, et un <code>?</code> y reçoit une <code>Err</code> :</p>
+  <ol>
+    <li><button>le test est ignoré, sans message</button></li>
+    <li><button>le test réussit malgré tout</button></li>
+    <li><button>le test échoue, erreur affichée</button></li>
+    <li><button>le code ne compile plus</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : ? renvoie l'Err depuis la fonction de test, et un test qui renvoie Err échoue." data-ko="Non. Que fait ? sur une Err, dans n'importe quelle fonction ?"></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">5. Deux tests écrivent et relisent le même fichier. Pourquoi est-ce fragile ?</p>
+  <ol>
+    <li><button>écrire un fichier y est interdit</button></li>
+    <li><button>cargo test supprime les fichiers</button></li>
+    <li><button>les tests tournent en parallèle</button></li>
+    <li><button>chaque test change de dossier</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : ils peuvent s'exécuter en même temps et écraser le fichier l'un de l'autre." data-ko="Non. Pense à l'ordre (ou l'absence d'ordre) d'exécution des tests."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">6. Pourquoi <code>assert!(matches!(cmd, Command::Invalid(_)))</code> plutôt que <code>assert_eq!</code> ?</p>
+  <ol>
+    <li><button>le message exact n'importe pas</button></li>
+    <li><button>assert_eq! refuse les enums</button></li>
+    <li><button>matches! affiche plus de détails</button></li>
+    <li><button>assert_eq! est réservé aux nombres</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : _ accepte n'importe quel message. Le test ne casse pas si on reformule l'erreur." data-ko="Non. Que veut dire le _ dans Command::Invalid(_) ?"></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">7. <code>Task::from_line("[x]Bread")</code> (sans espace après <code>]</code>) vaut :</p>
+  <ol>
+    <li><button><code>Some</code> d'une tâche faite</button></li>
+    <li><button><code>Some</code> d'une tâche à faire</button></li>
+    <li><button>une panique</button></li>
+    <li><button><code>None</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : aucun des deux préfixes « [x] » ou « [ ] » ne correspond, donc le ? de from_line renvoie None." data-ko="Non. Le préfixe testé est « [x] » avec l'espace : correspond-il ?"></p>
+</div>
+
+<p class="quiz-score"></p>
+
+<h2>5. À toi : prédire, puis tester</h2>
+<p><strong>Étape 1 : prédis, sur papier.</strong> Pour chaque expression, écris la valeur exacte (<code>Some(…)</code>, <code>None</code>, <code>Command::…</code>), sans regarder ton code ni la leçon 4. Garde ta feuille : tes prédictions deviennent les valeurs attendues de tes tests.</p>
+<ol>
+  <li><code>Task::from_line("[ ] Bread")</code></li>
+  <li><code>Task::from_line("Bread")</code></li>
+  <li><code>Command::parse</code> sur <code>tasks</code> (aucun argument)</li>
+  <li><code>Command::parse</code> sur <code>tasks done 2</code></li>
+  <li><code>Command::parse</code> sur <code>tasks done 0</code></li>
+  <li><code>Command::parse</code> sur <code>tasks add</code></li>
+</ol>
+<p><strong>Étape 2 : écris les tests</strong>, avec <code>cargo test</code> entre chaque.</p>
+<ol>
+  <li>Ajoute <code>PartialEq</code> aux <code>#[derive(…)]</code> de <code>Task</code> et de <code>Command</code>.</li>
+  <li>Crée le module <code>#[cfg(test)] mod tests</code> en bas de <code>main.rs</code>, avec un helper <code>fn args(list: &amp;[&amp;str]) -&gt; Vec&lt;String&gt;</code> qui commence par <code>"tasks"</code> (le <code>args[0]</code> de la leçon 1), puis ajoute chaque élément.</li>
+  <li>Un test par prédiction. Pour les commandes invalides, utilise <code>matches!</code>.</li>
+  <li>Un test d'aller-retour : une tâche terminée, passée dans <code>render</code> puis <code>from_line</code>, redonne la même tâche.</li>
+  <li>Un test <code>save_then_load_keeps_the_tasks</code> qui renvoie un <code>Result</code> : enregistre deux tâches dans un fichier temporaire, relis-les, compare, puis supprime le fichier avec <code>fs::remove_file</code>.</li>
+</ol>
+<ul class="checklist">
+  <li><label><input type="checkbox"> <span><code>cargo test</code> → tous les tests passent</span></label></li>
+  <li><label><input type="checkbox"> <span>Note combien de tes 6 prédictions étaient justes : ce chiffre m'intéresse</span></label></li>
+  <li><label><input type="checkbox"> <span>Dans <code>parse</code>, remplace <code>Ok(0) | Err(_)</code> par <code>Err(_)</code> → ton test « done 0 » échoue. Remets le code</span></label></li>
+  <li><label><input type="checkbox"> <span>Change une valeur attendue dans un <code>assert_eq!</code>, lis <code>left</code> / <code>right</code>, puis remets-la</span></label></li>
+  <li><label><input type="checkbox"> <span>Retire <code>PartialEq</code> de <code>Task</code>, lis E0369, puis remets-le</span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo test parse</code> → seuls les tests de <code>parse</code> tournent</span></label></li>
+</ul>
+
+<details>
+  <summary>Réponses de l'étape 1 (après avoir prédit)</summary>
+  <ol>
+    <li><code>Some(Task { description: "Bread", done: false })</code></li>
+    <li><code>None</code></li>
+    <li><code>Command::Help</code></li>
+    <li><code>Command::Done(2)</code></li>
+    <li><code>Command::Invalid("invalid task number: 0")</code></li>
+    <li><code>Command::Invalid("missing task description")</code></li>
+  </ol>
+</details>
+<details>
+  <summary>Indice : le helper <code>args</code></summary>
+  <p><code>let mut result = vec![String::from("tasks")];</code>, puis <code>for item in list { result.push(item.to_string()); }</code>, et <code>result</code> en dernière expression. <code>vec![…]</code> crée un <code>Vec</code> avec ses éléments, comme <code>[…]</code> en TS.</p>
+</details>
+<details>
+  <summary>Solution (après avoir essayé)</summary>
+  <p>Ajoute <code>#[derive(Debug, PartialEq)]</code> au-dessus de <code>struct Task</code> et de <code>enum Command</code>, puis en bas du fichier :</p>
+<pre>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &amp;[&amp;str]) -&gt; Vec&lt;String&gt; {
+        let mut result = vec![String::from("tasks")];
+        for item in list {
+            result.push(item.to_string());
+        }
+        result
+    }
+
+    #[test]
+    fn from_line_reads_a_pending_task() {
+        assert_eq!(Task::from_line("[ ] Bread"), Some(Task::new("Bread")));
+    }
+
+    #[test]
+    fn from_line_reads_a_done_task() {
+        let task = Task::from_line("[x] Bread").unwrap();
+        assert!(task.done);
+        assert_eq!(task.description, "Bread");
+    }
+
+    #[test]
+    fn from_line_rejects_a_line_without_mark() {
+        assert_eq!(Task::from_line("Bread"), None);
+    }
+
+    #[test]
+    fn render_and_from_line_round_trip() {
+        let mut task = Task::new("Call Paul");
+        task.complete();
+        assert_eq!(Task::from_line(&amp;task.render()), Some(task));
+    }
+
+    #[test]
+    fn parse_without_arguments_is_help() {
+        assert_eq!(Command::parse(&amp;args(&amp;[])), Command::Help);
+    }
+
+    #[test]
+    fn parse_reads_the_task_number() {
+        assert_eq!(Command::parse(&amp;args(&amp;["done", "2"])), Command::Done(2));
+    }
+
+    #[test]
+    fn parse_rejects_task_number_zero() {
+        assert!(matches!(
+            Command::parse(&amp;args(&amp;["done", "0"])),
+            Command::Invalid(_)
+        ));
+    }
+
+    #[test]
+    fn save_then_load_keeps_the_tasks() -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+        let path = env::temp_dir().join("tasks-save-then-load.txt");
+        let path = path.to_str().ok_or("temp path is not UTF-8")?;
+        let tasks = vec![Task::new("Bread"), Task::new("Milk")];
+        save_tasks(path, &amp;tasks)?;
+        assert_eq!(load_tasks(path)?, tasks);
+        fs::remove_file(path)?;
+        Ok(())
+    }
+}</pre>
+</details>
+
+<div class="note">
+  <p><strong>Pour aller plus loin.</strong> Le bras <code>Done</code> de <code>run</code> calcule <code>number - 1</code>. Écris un test qui prouve qu'un <code>Command::Done(0)</code> construit à la main fait paniquer le programme, avec l'attribut <code>#[should_panic]</code>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch11-01-writing-tests.html#checking-for-panics-with-should_panic">[Book 11.1]</a></sup> Attention : <code>run</code> lit et écrit <code>tasks.txt</code>. Pourquoi n'est-ce pas grave ici ? (Indice : à quel moment la panique se produit-elle ?)</p>
+</div>
+
+<h2>Source principale</h2>
+<div class="source">
+  <p><a href="https://doc.rust-lang.org/book/ch11-01-writing-tests.html"><em>The Rust Programming Language</em>, 11.1 « How to Write Tests »</a>, puis <a href="https://doc.rust-lang.org/book/ch11-02-running-tests.html">11.2</a> pour les options de <code>cargo test</code>. En pratique, le dossier <code>17_tests</code> de <a href="https://github.com/rust-lang/rustlings">Rustlings</a>, et pour consolider la leçon 4, refais <code>12_options</code> et <code>13_error_handling</code>.</p>
+</div>
+
+<div class="note">
+  <p><strong>Une prédiction ratée ?</strong> C'est l'information la plus utile de la leçon. Dis à Claude dans le terminal laquelle, et ce que tu avais prédit : on reviendra exactement sur ce point.</p>
+</div>
+
+<nav class="lesson-nav">
+  <a href="0004-fichiers-et-erreurs.html">← Leçon 4 : fichiers et erreurs</a>
+  <span>Leçon 6 : traits (à venir) · <a href="../reference/ts-vers-rust.html">Fiche TS → Rust</a></span>
+</nav>
+
+</main>
+</body>
+</html>
