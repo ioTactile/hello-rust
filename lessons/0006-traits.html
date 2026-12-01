@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leçon 6 · Traits</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<header class="lesson">
+  <div class="kicker">Rust depuis TypeScript · Leçon 6 · ~55 min</div>
+  <h1>Brancher <code>Task</code> sur la bibliothèque standard</h1>
+  <p class="lede">Un <em>trait</em>, c'est une capacité partagée par des types. Implémente <code>Display</code> et <code>println!("{task}")</code> fonctionne. Implémente <code>FromStr</code> et <code>"[ ] Pain".parse::&lt;Task&gt;()</code> aussi.</p>
+</header>
+
+<p><strong>À la fin de cette leçon</strong>, <code>render</code> et <code>from_line</code> ont disparu. <code>Task</code> s'affiche et se lit comme un nombre :</p>
+<pre>println!("{}. {task}", index + 1);   <span class="cmt">// Display</span>
+tasks.push(line.parse()?);           <span class="cmt">// FromStr</span></pre>
+
+<h2>0. Échauffement</h2>
+<p>De mémoire, sur les leçons <a href="0004-fichiers-et-erreurs.html">4</a> et <a href="0005-tests.html">5</a>.</p>
+
+<div class="quiz" data-answer="3">
+  <p class="q">A. <code>assert_eq!</code> exige <code>Debug</code> et quel autre trait ?</p>
+  <ol>
+    <li><button><code>Clone</code></button></li>
+    <li><button><code>Copy</code></button></li>
+    <li><button><code>PartialEq</code></button></li>
+    <li><button><code>Display</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : PartialEq pour ==, Debug pour afficher left et right." data-ko="Non. assert_eq! compare avec == : quel trait le fournit ?"></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">B. <code>tasks[5]</code> sur un <code>Vec</code> de 2 tâches :</p>
+  <ol>
+    <li><button>panique : index hors limites</button></li>
+    <li><button>renvoie None, sans paniquer</button></li>
+    <li><button>erreur à la compilation</button></li>
+    <li><button>renvoie le dernier élément</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : l'indexation panique. C'est get / get_mut qui renvoient une Option." data-ko="Non. Ici c'est [ ], pas get : la différence est justement là."></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">C. <code>"12".parse::&lt;usize&gt;()</code> vaut :</p>
+  <ol>
+    <li><button><code>Some(12)</code></button></li>
+    <li><button><code>12</code></button></li>
+    <li><button><code>Err(…)</code></button></li>
+    <li><button><code>Ok(12)</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : parse renvoie toujours un Result, même quand il réussit." data-ko="Non. parse peut échouer : quel est son type de retour ?"></p>
+</div>
+
+<h2>1. Un trait : une interface, implémentée à part</h2>
+<p>Un trait définit une capacité qu'un type possède et qu'il peut partager avec d'autres types. Les traits ressemblent à ce que d'autres langages appellent des <em>interfaces</em>, avec quelques différences.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch10-02-traits.html#defining-shared-behavior-with-traits">[Book 10.2]</a></sup> La principale : en TS, une classe déclare ce qu'elle implémente (<code>class Task implements Printable</code>). En Rust, chaque implémentation est un bloc <code>impl</code> séparé :</p>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><pre>interface Printable {
+  print(): string;
+}
+class Task implements Printable {
+  print() { return "…"; }
+}</pre></td><td><pre>trait Printable {
+    fn print(&amp;self) -&gt; String;
+}
+impl Printable for Task {
+    fn print(&amp;self) -&gt; String { … }
+}</pre></td></tr>
+</table></div>
+<p>Implémenter un trait ressemble à écrire des méthodes ordinaires, avec <code>impl Trait for Type</code>.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch10-02-traits.html#implementing-a-trait-on-a-type">[Book 10.2]</a></sup> Une limite : il faut que le trait, le type, ou les deux, soient définis dans ta crate (la <em>orphan rule</em>).<sup class="cite"><a href="https://doc.rust-lang.org/book/ch10-02-traits.html#implementing-a-trait-on-a-type">[Book 10.2]</a></sup> <code>impl Display for Task</code> est permis, car <code>Task</code> est à toi. <code>impl Display for Vec&lt;String&gt;</code> ne l'est pas (E0117) : ni le trait ni le type ne sont à toi.</p>
+<p>Tu as déjà utilisé des traits sans le savoir. <code>#[derive(Debug, PartialEq)]</code> génère une implémentation par défaut de ces traits pour ton type.<sup class="cite"><a href="https://doc.rust-lang.org/book/appendix-03-derivable-traits.html">[Book annexe C]</a></sup> Aujourd'hui, on en implémente deux à la main, parce que leur comportement dépend de ton domaine : aucun <code>derive</code> ne peut deviner le format <code>[x] …</code>.</p>
+
+<h2>2. <code>Display</code> : ce que <code>{}</code> affiche</h2>
+<p><code>Display</code> est le trait de formatage de <code>{}</code>.<sup class="cite"><a href="https://doc.rust-lang.org/std/fmt/trait.Display.html">[std]</a></sup> <code>Debug</code> sert au développeur (<code>{:?}</code>) ; <code>Display</code> sert à l'utilisateur. C'est l'équivalent d'un <code>toString()</code> redéfini en TS :</p>
+<pre>use std::fmt;
+
+impl fmt::Display for Task {
+    fn fmt(&amp;self, f: &amp;mut fmt::Formatter) -&gt; fmt::Result {
+        let mark = if self.done { "x" } else { " " };
+        write!(f, "[{mark}] {}", self.description)
+    }
+}</pre>
+<p><a href="https://doc.rust-lang.org/std/macro.write.html"><code>write!</code></a> fonctionne comme <code>format!</code>, mais écrit dans <code>f</code> au lieu de créer un <code>String</code>. Il renvoie un <code>fmt::Result</code>, que <code>fmt</code> renvoie à son tour : c'est la dernière expression, sans <code>;</code>.</p>
+<p><strong>Le bonus :</strong> implémenter <code>Display</code> implémente automatiquement <code>ToString</code>.<sup class="cite"><a href="https://doc.rust-lang.org/std/string/trait.ToString.html">[std]</a></sup> Tu obtiens donc <code>task.to_string()</code> gratuitement. La doc recommande d'ailleurs de ne jamais implémenter <code>ToString</code> directement, mais <code>Display</code>.</p>
+<pre>println!("{task}");          <span class="cmt">// [x] Appeler Paul</span>
+let line = task.to_string(); <span class="cmt">// String, pour le fichier</span></pre>
+
+<h2>3. <code>FromStr</code> : ce que <code>.parse()</code> sait lire</h2>
+<p><code>FromStr</code> sert à construire une valeur à partir d'une chaîne, et sa méthode <code>from_str</code> est souvent appelée implicitement, à travers <code>str::parse</code>.<sup class="cite"><a href="https://doc.rust-lang.org/std/str/trait.FromStr.html">[std]</a></sup> C'est ainsi que <code>"12".parse::&lt;usize&gt;()</code> fonctionne : <code>usize</code> implémente <code>FromStr</code>. Implémente-le pour <code>Task</code>, et <code>parse</code> sait lire une tâche.</p>
+<pre>use std::str::FromStr;
+
+impl FromStr for Task {
+    type Err = String;
+
+    fn from_str(line: &amp;str) -&gt; Result&lt;Self, Self::Err&gt; {
+        …
+    }
+}</pre>
+<p><code>type Err = String;</code> est un <em>type associé</em> : un type que le trait laisse à remplir, et que ses méthodes utilisent dans leur signature.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch20-02-advanced-traits.html#defining-traits-with-associated-types">[Book 20.2]</a></sup> Pour <code>FromStr</code>, c'est le type d'erreur renvoyé quand la lecture échoue.<sup class="cite"><a href="https://doc.rust-lang.org/std/str/trait.FromStr.html#associatedtype.Err">[std]</a></sup> On choisit <code>String</code> : un message suffit.</p>
+<div class="note">
+  <p><strong>Piège : <code>from_str</code> renvoie un <code>Result</code>, pas une <code>Option</code>.</strong> Ton <code>from_line</code> utilisait <code>line.strip_prefix("[ ] ")?</code> sur une <code>Option</code>. Dans une fonction qui renvoie un <code>Result</code>, ce <code>?</code> ne compile plus :</p>
+<pre>error[E0277]: the `?` operator can only be used on `Result`s, not `Option`s,
+              in a function that returns `Result`</pre>
+  <p>Deux solutions vues en leçon 4 : un <code>match</code> avec <code>None =&gt; return Err(…)</code>, ou <code>.ok_or(…)?</code>.</p>
+</div>
+<p><strong>Inférence :</strong> <code>parse</code> doit savoir <em>quel</em> type produire. Tu peux le préciser avec <code>.parse::&lt;Task&gt;()</code>, ou avec une annotation, <code>let task: Task = line.parse()?;</code>. Le compilateur peut aussi le déduire : dans <code>load_tasks</code>, <code>tasks</code> finit renvoyé comme <code>Vec&lt;Task&gt;</code>, donc <code>tasks.push(line.parse()?)</code> suffit. Sans aucun indice, tu obtiens E0284 : <em>type annotations needed</em>.</p>
+<p>Et <code>?</code> convertit l'erreur <code>String</code> en <code>Box&lt;dyn Error&gt;</code>, comme en leçon 4.</p>
+
+<h2>4. Vérifie tes acquis</h2>
+
+<div class="quiz" data-answer="2">
+  <p class="q">1. L'équivalent TS le plus proche d'un trait :</p>
+  <ol>
+    <li><button>un type union</button></li>
+    <li><button>une interface à implémenter</button></li>
+    <li><button>une classe dont hériter</button></li>
+    <li><button>un décorateur de méthode</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui, à ceci près que l'implémentation vit dans un bloc impl séparé." data-ko="Non. Un trait décrit des méthodes qu'un type s'engage à fournir."></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">2. Après <code>impl fmt::Display for Task</code>, que gagnes-tu ?</p>
+  <ol>
+    <li><button><code>{:?}</code> sur une tâche</button></li>
+    <li><button><code>==</code> entre deux tâches</button></li>
+    <li><button><code>"…".parse::&lt;Task&gt;()</code></button></li>
+    <li><button><code>{}</code> et <code>.to_string()</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : {} appelle fmt, et ToString est implémenté automatiquement." data-ko="Non. {:?} vient de Debug, == de PartialEq, parse de FromStr."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">3. Un <code>?</code> sur une <code>Option</code>, dans une fonction qui renvoie <code>Result&lt;Task, String&gt;</code> :</p>
+  <ol>
+    <li><button>erreur : ? attend un Result</button></li>
+    <li><button>compile : None devient Err</button></li>
+    <li><button>compile : renvoie Ok(None)</button></li>
+    <li><button>panique si la valeur manque</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : E0277. Convertis d'abord avec .ok_or(…), ou utilise un match." data-ko="Non. ? ne convertit pas une Option en Result tout seul."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">4. <code>let n = "5".parse().unwrap();</code>, sans autre usage typé de <code>n</code> :</p>
+  <ol>
+    <li><button>n vaut 5, un i32</button></li>
+    <li><button>n vaut "5", un String</button></li>
+    <li><button>erreur : type à préciser</button></li>
+    <li><button>panique : type inconnu</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : E0284. parse ne sait pas quel FromStr appeler : .parse::&lt;i32&gt;()." data-ko="Non. parse peut produire n'importe quel type FromStr : lequel choisir ?"></p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q">5. Dans <code>impl FromStr for Task</code>, que désigne <code>type Err = String;</code> ?</p>
+  <ol>
+    <li><button>le type de la ligne lue</button></li>
+    <li><button>le type d'erreur de parse</button></li>
+    <li><button>une erreur levée par défaut</button></li>
+    <li><button>le type renvoyé en cas de succès</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : parse::&lt;Task&gt;() renvoie Result&lt;Task, String&gt;." data-ko="Non. Regarde la signature : Result&lt;Self, Self::Err&gt;."></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">6. <code>impl fmt::Display for Vec&lt;String&gt; { … }</code> dans ton projet :</p>
+  <ol>
+    <li><button>compile sans aucun problème</button></li>
+    <li><button>remplace l'affichage de tous les Vec</button></li>
+    <li><button>avertissement, puis compile</button></li>
+    <li><button>erreur : ni trait ni type locaux</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : E0117, l'orphan rule. Display et Vec viennent tous deux de std." data-ko="Non. Qui a défini Display ? Et Vec ?"></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">7. Pourquoi <code>FromStr</code> plutôt que garder <code>Task::from_line</code> ?</p>
+  <ol>
+    <li><button>parse fonctionne comme pour usize</button></li>
+    <li><button>le code s'exécute plus rapidement</button></li>
+    <li><button>from_line ne compile plus en 2024</button></li>
+    <li><button>il évite toute allocation mémoire</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : Task se lit avec le même outil que les types standard, et l'erreur est un Result pour ?." data-ko="Non. Le gain est l'intégration avec la bibliothèque standard, pas la performance."></p>
+</div>
+
+<p class="quiz-score"></p>
+
+<h2>5. À toi : les tests sont la consigne</h2>
+<p>Cette fois, pas de solution complète. Les tests ci-dessous disent <em>exactement</em> ce qu'il faut obtenir. Ton travail : faire passer <code>cargo test</code>.</p>
+<ol>
+  <li>Dans ton module <code>tests</code>, remplace les quatre tests de <code>from_line</code> et <code>render</code> par ceux-ci. <code>cargo test</code> ne compile plus : c'est normal, c'est l'étape « rouge ».</li>
+</ol>
+<pre>#[test]
+fn display_shows_the_mark_and_description() {
+    let mut task = Task::new("Bread");
+    assert_eq!(task.to_string(), "[ ] Bread");
+    task.complete();
+    assert_eq!(format!("{task}"), "[x] Bread");
+}
+
+#[test]
+fn parse_reads_a_pending_task() {
+    assert_eq!("[ ] Bread".parse::&lt;Task&gt;(), Ok(Task::new("Bread")));
+}
+
+#[test]
+fn parse_reads_a_done_task() {
+    let task: Task = "[x] Bread".parse().unwrap();
+    assert!(task.done);
+}
+
+#[test]
+fn parse_rejects_a_line_without_mark() {
+    assert!("Bread".parse::&lt;Task&gt;().is_err());
+}
+
+#[test]
+fn display_and_parse_round_trip() {
+    let mut task = Task::new("Call Paul");
+    task.complete();
+    assert_eq!(task.to_string().parse(), Ok(task));
+}</pre>
+<ol start="2">
+  <li>Implémente <code>fmt::Display</code> pour <code>Task</code>, puis supprime <code>render</code>. Le compilateur te montre chaque appel à remplacer.</li>
+  <li>Implémente <code>FromStr</code> pour <code>Task</code>, à partir de ton <code>from_line</code>, puis supprime <code>from_line</code>. Attention au piège de la section 3.</li>
+  <li>Simplifie <code>load_tasks</code> : la boucle devient <code>for line in content.lines() { tasks.push(line.parse()?); }</code>. Le message d'erreur vient maintenant de <code>from_str</code> : fais-le contenir la ligne fautive.</li>
+  <li>Dans <code>print_tasks</code>, utilise <code>{task}</code> dans le <code>println!</code>.</li>
+</ol>
+<ul class="checklist">
+  <li><label><input type="checkbox"> <span><code>cargo test</code> → 9 tests passent (les 5 nouveaux, plus tes 4 sur <code>parse</code> et les fichiers)</span></label></li>
+  <li><label><input type="checkbox"> <span><code>grep -n "render\|from_line" src/main.rs</code> → aucun résultat</span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -- list</code> → même affichage qu'avant ; <code>cat tasks.txt</code> → même format</span></label></li>
+  <li><label><input type="checkbox"> <span><code>echo junk &gt;&gt; tasks.txt</code>, puis <code>list</code> → <code>Error: invalid task line: junk</code>, code 1. Retire la ligne ensuite</span></label></li>
+  <li><label><input type="checkbox"> <span>Écris toi-même le test manquant de la leçon 5 : <code>tasks add</code> sans description donne <code>Command::Invalid(_)</code></span></label></li>
+  <li><label><input type="checkbox"> <span>Ajoute <code>impl fmt::Display for Vec&lt;Task&gt;</code>, lis E0117, puis retire-le</span></label></li>
+</ul>
+
+<details>
+  <summary>Indice 1 : la structure de <code>from_str</code></summary>
+  <p>Même idée que <code>from_line</code> : d'abord <code>strip_prefix("[x] ")</code>, sinon <code>strip_prefix("[ ] ")</code>, sinon erreur. Seule la fin change : <code>Ok(Self { … })</code> au lieu de <code>Some(Self { … })</code>, et le cas « aucun préfixe » doit produire un <code>Err(format!(…))</code>.</p>
+</details>
+<details>
+  <summary>Indice 2 : le cas « aucun préfixe »</summary>
+  <p>Remplace <code>line.strip_prefix("[ ] ")?</code> par l'une des deux formes : <code>line.strip_prefix("[ ] ").ok_or(format!("invalid task line: {line}"))?</code>, ou un <code>match</code> imbriqué dont le bras <code>None</code> fait <code>return Err(format!("invalid task line: {line}"))</code>.</p>
+</details>
+<details>
+  <summary>Indice 3 : erreur « type annotations needed » ?</summary>
+  <p>Le compilateur ne sait pas en quoi parser. Vérifie que <code>load_tasks</code> renvoie bien <code>Ok(tasks)</code> avec le type <code>Result&lt;Vec&lt;Task&gt;, …&gt;</code>, ou écris <code>line.parse::&lt;Task&gt;()?</code>.</p>
+</details>
+<p>Bloqué plus de 10 minutes ? Colle ton erreur à Claude dans le terminal : je te débloque sans te donner tout le code.</p>
+
+<h2>Source principale</h2>
+<div class="source">
+  <p><a href="https://doc.rust-lang.org/book/ch10-02-traits.html"><em>The Rust Programming Language</em>, 10.2 « Defining Shared Behavior with Traits »</a>. Lis jusqu'à « Default Implementations » : la suite (traits en paramètre, <code>impl Trait</code>) viendra plus tard. Complète avec l'<a href="https://doc.rust-lang.org/book/appendix-03-derivable-traits.html">annexe C sur les traits dérivables</a> et la page <a href="https://doc.rust-lang.org/std/str/trait.FromStr.html"><code>FromStr</code></a> de la std. En pratique, le dossier <code>15_traits</code> de <a href="https://github.com/rust-lang/rustlings">Rustlings</a>.</p>
+</div>
+
+<nav class="lesson-nav">
+  <a href="0005-tests.html">← Leçon 5 : tests</a>
+  <span><a href="0007-dependances-et-clap.html">Leçon 7 : dépendances et clap →</a> · <a href="../reference/ts-vers-rust.html">Fiche TS → Rust</a></span>
+</nav>
+
+</main>
+</body>
+</html>

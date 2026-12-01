@@ -138,7 +138,67 @@ match n { Ok(0) | Err(_) =&gt; …, Ok(n) =&gt; … }        <span class="cmt">/
 </table></div>
 <p>Un test peut renvoyer <code>Result&lt;(), Box&lt;dyn Error&gt;&gt;</code> pour utiliser <code>?</code>. Les tests tournent en parallèle : aucun fichier partagé.</p>
 
-<p><a href="../lessons/0001-premier-cli-tasks.html">← Leçon 1</a> · <a href="../lessons/0002-ownership-et-emprunts.html">Leçon 2</a> · <a href="../lessons/0003-structs-et-enums.html">Leçon 3</a> · <a href="../lessons/0004-fichiers-et-erreurs.html">Leçon 4</a> · <a href="../lessons/0005-tests.html">Leçon 5</a></p>
+<h2>Traits</h2>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>interface Printable { print(): string }</code></td><td><code>trait Printable { fn print(&amp;self) -&gt; String; }</code></td></tr>
+  <tr><td><code>class Task implements Printable</code></td><td><code>impl Printable for Task { … }</code> (bloc séparé)</td></tr>
+  <tr><td><code>toString()</code> redéfini</td><td><code>impl fmt::Display</code> → <code>{}</code> et <code>.to_string()</code> offerts</td></tr>
+  <tr><td><code>Task.fromString(s)</code></td><td><code>impl FromStr</code> → <code>s.parse::&lt;Task&gt;()</code></td></tr>
+  <tr><td>—</td><td><code>#[derive(Debug, PartialEq, Clone)]</code> : implémentation générée</td></tr>
+</table></div>
+<pre>impl fmt::Display for Task {
+    fn fmt(&amp;self, f: &amp;mut fmt::Formatter) -&gt; fmt::Result {
+        write!(f, "[{}] {}", if self.done { "x" } else { " " }, self.description)
+    }
+}
+impl FromStr for Task {
+    type Err = String;                                  <span class="cmt">// type associé</span>
+    fn from_str(s: &amp;str) -&gt; Result&lt;Self, Self::Err&gt; { … }
+}</pre>
+<p>Orphan rule : le trait ou le type doit être à toi (E0117). <code>?</code> sur une <code>Option</code> dans une fonction qui renvoie <code>Result</code> : E0277, passer par <code>.ok_or(…)?</code>. <code>parse()</code> sans type déductible : E0284.</p>
+
+<h2>Dépendances et clap</h2>
+<div class="table-wrap"><table>
+  <tr><th>npm</th><th>Cargo</th></tr>
+  <tr><td><code>npm install pkg</code></td><td><code>cargo add pkg</code> · <code>cargo add clap --features derive</code></td></tr>
+  <tr><td><code>npm uninstall pkg</code></td><td><code>cargo remove pkg</code></td></tr>
+  <tr><td><code>"^4.6.10"</code></td><td><code>"4.6.10"</code> (caret par défaut : &gt;=4.6.10, &lt;5.0.0)</td></tr>
+  <tr><td><code>package-lock.json</code></td><td><code>Cargo.lock</code> (un seul à la racine d'un workspace)</td></tr>
+  <tr><td>registre npm / doc du package</td><td>crates.io / docs.rs</td></tr>
+</table></div>
+<pre>#[derive(Parser)] #[command(version)]
+struct Cli { #[command(subcommand)] command: Command }
+
+#[derive(Subcommand)]
+enum Command {
+    /// Help text (doc comment)
+    Add { #[arg(required = true)] descriptions: Vec&lt;String&gt; },
+    Done { number: NonZeroUsize },       <span class="cmt">// tout type FromStr</span>
+}
+let cli = Cli::parse();                      <span class="cmt">// trait Parser importé</span>
+Cli::try_parse_from(["tasks", "done", "2"])  <span class="cmt">// tests : Result, ne quitte pas</span></pre>
+<p>Codes de sortie : 0 succès · 1 erreur d'exécution (<code>run</code>) · 2 erreur d'usage (<code>clap</code>). Une méthode de trait exige le trait importé (sinon E0599).</p>
+
+<h2>serde et JSON</h2>
+<pre>#[derive(Serialize, Deserialize)]               <span class="cmt">// cargo add serde --features derive</span>
+struct Task { description: String, #[serde(default)] done: bool }
+
+let json = serde_json::to_string_pretty(&amp;tasks)?;      <span class="cmt">// JSON.stringify(tasks, null, 2)</span>
+let tasks: Vec&lt;Task&gt; = serde_json::from_str(&amp;json)?;   <span class="cmt">// JSON.parse + validation façon zod</span></pre>
+<p>Champ manquant : erreur, sauf <code>#[serde(default)]</code>. Champ inconnu : ignoré, sauf <code>#[serde(deny_unknown_fields)]</code>. Type cible inconnu : E0277 sur <code>!</code>, ajouter une annotation. <code>r#"…"#</code> : chaîne brute. <code>v.extend(other)</code> ≈ <code>v.push(...other)</code>.</p>
+
+<h2>Closures et itérateurs</h2>
+<pre>|task| task.done                            <span class="cmt">// (task) =&gt; task.done</span>
+fn f(change: impl FnOnce(&amp;mut Task))       <span class="cmt">// change: (t: Task) =&gt; void ; Task::complete marche aussi</span>
+tasks.iter()       tasks.iter_mut()      tasks.into_iter()
+<span class="cmt">// &amp;Task, lecture      &amp;mut Task, modif       Task, consomme tasks</span>
+tasks.iter().filter(|t| t.done).count()     <span class="cmt">// tasks.filter(t =&gt; t.done).length</span>
+tasks.iter().map(|t| &amp;t.description).collect::&lt;Vec&lt;_&gt;&gt;()
+tasks.retain(|t| !t.done)                   <span class="cmt">// filtre sur place ; exige &amp;mut Vec, pas une tranche</span></pre>
+<p>Adaptateurs (<code>filter</code>, <code>map</code>, <code>enumerate</code>) paresseux : rien ne se passe sans consommateur (<code>count</code>, <code>collect</code>, <code>for</code>). <code>collect</code> sans type cible : E0283. <code>.enumerate().filter(…)</code> garde les index d'origine ; <code>|(_, task)|</code> déstructure le tuple. <code>FnOnce</code> ⊃ <code>FnMut</code> ⊃ <code>Fn</code> : demander <code>FnOnce</code> si on appelle une seule fois.</p>
+
+<p><a href="../lessons/0001-premier-cli-tasks.html">← Leçon 1</a> · <a href="../lessons/0002-ownership-et-emprunts.html">Leçon 2</a> · <a href="../lessons/0003-structs-et-enums.html">Leçon 3</a> · <a href="../lessons/0004-fichiers-et-erreurs.html">Leçon 4</a> · <a href="../lessons/0005-tests.html">Leçon 5</a> · <a href="../lessons/0006-traits.html">Leçon 6</a> · <a href="../lessons/0007-dependances-et-clap.html">Leçon 7</a> · <a href="../lessons/0008-serde-et-json.html">Leçon 8</a> · <a href="../lessons/0009-closures-et-iterateurs.html">Leçon 9</a></p>
 
 </main>
 </body>

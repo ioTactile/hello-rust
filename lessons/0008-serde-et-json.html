@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leçon 8 · serde et JSON</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<header class="lesson">
+  <div class="kicker">Rust depuis TypeScript · Leçon 8 · ~55 min</div>
+  <h1>Stocker les tâches en JSON avec <code>serde</code></h1>
+  <p class="lede">Ton format texte <code>[ ] tâche</code> marche, mais c'est toi qui écris le parseur, et chaque nouveau champ (priorité, date) t'obligera à le réécrire. <code>serde</code> génère la conversion depuis ta struct, comme <code>JSON.stringify</code> et <code>JSON.parse</code>, mais en vérifiant les types comme zod.</p>
+</header>
+
+<p><strong>À la fin de cette leçon</strong>, tes tâches vivent dans <code>tasks.json</code>, ta liste actuelle y a été importée, et <code>done 1</code> coche bien la tâche 1 :</p>
+<pre>$ cargo run -q -- import tasks.txt
+Imported 4 tasks from tasks.txt
+$ cat tasks.json
+[
+  {
+    "description": "Acheter du pain",
+    "done": false
+  },
+  …
+]</pre>
+
+<h2>Retour sur ton code de la leçon 7</h2>
+<p>Tes 10 tests passent et tu as fait le bonus <code>--file</code> seul, avec <code>global = true</code> en plus : bien joué. Trois remarques, de la plus grave à la plus légère :</p>
+<ol>
+  <li><strong>Un bug, reproduit.</strong> Avec trois tâches A, B, C : <code>done 1</code> affiche <code>Done: B</code>, et <code>done 3</code> répond <code>Error: no task #3</code>. Aucun test ne l'a vu, parce que la logique de <code>done</code> est enfouie dans <code>run</code>, qui lit et écrit un fichier. Tu vas l'extraire dans une fonction testable et le corriger (section 6).</li>
+  <li><strong>Un avertissement.</strong> <code>cargo build</code> signale <code>unused import: CommandFactory</code> : il ne sert qu'aux tests, mais il est importé en haut du fichier. Déplace <code>use clap::CommandFactory;</code> dans <code>mod tests</code>.</li>
+  <li><strong>Un nom.</strong> Le champ <code>option</code> produit <code>--option tasks.txt</code>. Le nom du champ devient le nom de l'option : <code>file</code> donne <code>--file</code>.</li>
+</ol>
+
+<h2>0. Échauffement</h2>
+<p>De mémoire, sur les leçons <a href="0007-dependances-et-clap.html">7</a> et <a href="0006-traits.html">6</a>.</p>
+
+<div class="quiz" data-answer="3">
+  <p class="q">A. Que fait <code>features = ["derive"]</code> dans <code>Cargo.toml</code> ?</p>
+  <ol>
+    <li><button>télécharge une seconde crate séparée</button></li>
+    <li><button>génère le code au premier lancement</button></li>
+    <li><button>active une partie optionnelle de la crate</button></li>
+    <li><button>autorise les macros dans tout le projet</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : compilation conditionnelle. serde utilise exactement le même mécanisme." data-ko="Non. Pense à ce qui manquait quand tu as retiré la feature : la macro Parser."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">B. Pourquoi <code>clap</code> sait-il lire un <code>NonZeroUsize</code> ?</p>
+  <ol>
+    <li><button>parce qu'il implémente <code>FromStr</code></button></li>
+    <li><button>parce qu'il implémente <code>Display</code></button></li>
+    <li><button>parce qu'il dérive <code>Subcommand</code></button></li>
+    <li><button>parce qu'il est un type <code>Copy</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui, le même trait que ta Task. Aujourd'hui, un autre trait fera le même travail pour le JSON." data-ko="Non. Quel trait de la leçon 6 transforme un &amp;str en valeur ?"></p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q">C. <code>tasks done 0</code> sort avec quel code ?</p>
+  <ol>
+    <li><button><code>0</code>, rien n'est fait</button></li>
+    <li><button><code>2</code>, erreur d'usage</button></li>
+    <li><button><code>1</code>, erreur de run</button></li>
+    <li><button><code>101</code>, une panique</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : clap refuse la valeur avant même d'appeler run." data-ko="Non. Qui refuse le 0 : ton run, ou clap en lisant la ligne de commande ?"></p>
+</div>
+
+<h2>1. <code>serde</code> : des traits plutôt que de la réflexion</h2>
+<p>En TypeScript, <code>JSON.stringify</code> parcourt l'objet à l'exécution. Rust n'a pas de réflexion : <code>serde</code> repose sur deux traits, <code>Serialize</code> et <code>Deserialize</code>, et une macro <code>derive</code> les implémente pour ta struct à la compilation.<sup class="cite"><a href="https://serde.rs/#design">[serde]</a></sup> La crate <code>serde</code> définit les traits ; un format comme <code>serde_json</code> les utilise.</p>
+<pre>$ cargo add serde --features derive
+$ cargo add serde_json</pre>
+<p>La feature <code>derive</code> est indispensable, comme pour <code>clap</code>.<sup class="cite"><a href="https://serde.rs/derive.html#using-derive">[serde]</a></sup> Ensuite, une ligne suffit :</p>
+<pre>use serde::{Deserialize, Serialize};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Task {
+    description: String,
+    done: bool,
+}</pre>
+<p>Tu as déjà écrit deux traits à la main pour ce rôle, <code>Display</code> et <code>FromStr</code>. La différence : ceux-là, c'est toi qui choisis le format ; avec <code>derive</code>, le format JSON est déduit des noms de champs.</p>
+
+<h2>2. Écrire et lire</h2>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>JSON.stringify(tasks, null, 2)</code></td><td><code>serde_json::to_string_pretty(&amp;tasks)?</code></td></tr>
+  <tr><td><code>JSON.parse(text) as Task[]</code> (aucune vérification)</td><td><code>serde_json::from_str::&lt;Vec&lt;Task&gt;&gt;(&amp;text)?</code></td></tr>
+  <tr><td><code>z.array(TaskSchema).parse(JSON.parse(text))</code></td><td>la même chose : le type est vérifié</td></tr>
+</table></div>
+<ul>
+  <li><strong>Les deux renvoient un <code>Result</code>.</strong> <code>from_str</code> échoue si la structure du texte ne correspond pas au type attendu.<sup class="cite"><a href="https://docs.rs/serde_json/latest/serde_json/fn.from_str.html#errors">[serde_json]</a></sup> <code>to_string_pretty</code> peut échouer aussi, en théorie.<sup class="cite"><a href="https://docs.rs/serde_json/latest/serde_json/fn.to_string_pretty.html#errors">[serde_json]</a></sup> <code>serde_json::Error</code> implémente <code>Error</code>, donc <code>?</code> le convertit en <code>Box&lt;dyn Error&gt;</code> comme les autres.</li>
+  <li><strong>Le type cible doit être connu.</strong> <code>from_str</code> est générique : c'est le type demandé qui décide quoi lire. Soit par turbofish, <code>from_str::&lt;Task&gt;(…)</code>, soit par le contexte, par exemple le type de retour de ta fonction. Exactement comme <code>parse</code> à la leçon 6.</li>
+  <li><strong>Parse, don't validate, encore.</strong> La doc promet des messages d'erreur informatifs quand le JSON n'a pas la forme attendue.<sup class="cite"><a href="https://docs.rs/serde_json/latest/serde_json/#parsing-json-as-strongly-typed-data-structures">[serde_json]</a></sup> Ceux-ci sont réels, obtenus avec la solution de cette leçon :</li>
+</ul>
+<div class="table-wrap"><table>
+  <tr><th>Contenu de <code>tasks.json</code></th><th>Résultat</th></tr>
+  <tr><td>un objet sans <code>"done"</code></td><td><code>Error: missing field `done` at line 4 column 3</code></td></tr>
+  <tr><td><code>"done": "yes"</code></td><td><code>Error: invalid type: string "yes", expected a boolean at line 1 column 39</code></td></tr>
+  <tr><td>fichier vide</td><td><code>Error: EOF while parsing a value at line 1 column 0</code></td></tr>
+  <tr><td>un objet au lieu d'un tableau</td><td><code>Error: invalid type: map, expected a sequence at line 1 column 0</code></td></tr>
+  <tr><td>un champ en trop, <code>"priority": 2</code></td><td>accepté : le champ est ignoré</td></tr>
+</table></div>
+<p>Ce dernier cas est le comportement par défaut pour JSON ; <code>#[serde(deny_unknown_fields)]</code> sur la struct le transforme en erreur.<sup class="cite"><a href="https://serde.rs/container-attrs.html#deny_unknown_fields">[serde]</a></sup> À l'inverse, <code>#[serde(default)]</code> sur un champ accepte qu'il manque, et utilise <code>Default::default()</code> à la place.<sup class="cite"><a href="https://serde.rs/field-attrs.html#default">[serde]</a></sup> C'est l'outil pour ajouter un champ plus tard sans casser les anciens fichiers.</p>
+
+<h2>3. Migrer l'ancien format</h2>
+<p>Ton <code>tasks/tasks.txt</code> contient de vraies tâches. Plutôt que de les perdre, ajoute une sous-commande <code>import &lt;PATH&gt;</code> qui lit l'ancien format avec ton <code>FromStr</code> et ajoute les tâches au JSON. Ton ancien <code>load_tasks</code> devient <code>read_text_tasks</code>, sans le cas <code>NotFound</code> : importer un fichier absent doit être une erreur. Pour ajouter tous les éléments d'un <code>Vec</code> à un autre : <code>tasks.extend(imported)</code>, comme <code>tasks.push(...imported)</code> en TS.</p>
+<p><code>Display</code> reste utile pour afficher ; <code>FromStr</code> ne sert plus qu'à l'import.</p>
+
+<h2>4. Une fonction pure pour <code>done</code></h2>
+<p>Ton bug a survécu parce que ce code n'était pas testable : il est au milieu de <code>run</code>, entre une lecture et une écriture de fichier. On extrait la logique dans une fonction qui ne touche qu'à la liste :</p>
+<pre>fn complete_task(tasks: &amp;mut [Task], number: NonZeroUsize) -&gt; Result&lt;&amp;Task, String&gt;</pre>
+<ul>
+  <li><code>&amp;mut [Task]</code> : une tranche modifiable. Un <code>&amp;mut Vec&lt;Task&gt;</code> s'y convertit tout seul, comme <code>&amp;Vec</code> vers <code>&amp;[Task]</code> pour <code>print_tasks</code>.</li>
+  <li><code>Result&lt;&amp;Task, String&gt;</code> : en cas de succès, une référence vers la tâche cochée, pour que <code>run</code> affiche sa description. Le compilateur sait que cette référence pointe dans <code>tasks</code> : c'est une <em>lifetime</em> déduite, le sujet d'une prochaine leçon.</li>
+</ul>
+
+<h2>5. Vérifie tes acquis</h2>
+
+<div class="quiz" data-answer="2">
+  <p class="q">1. Comment <code>serde</code> connaît-il les champs de <code>Task</code> ?</p>
+  <ol>
+    <li><button>il les inspecte à l'exécution</button></li>
+    <li><button>le derive génère le code à la compilation</button></li>
+    <li><button>il lit les commentaires de la struct</button></li>
+    <li><button>il les devine depuis le fichier JSON</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : pas de réflexion, une implémentation des traits générée par la macro." data-ko="Non. Rust n'a pas de réflexion à l'exécution. Que produit un derive ?"></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">2. <code>#[derive(Deserialize)]</code> seul, puis <code>serde_json::to_string(&amp;task)</code> :</p>
+  <ol>
+    <li><button>produit un objet JSON vide</button></li>
+    <li><button>panique à l'exécution</button></li>
+    <li><button>compile avec un avertissement</button></li>
+    <li><button>erreur de compilation E0277</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : « the trait bound `Task: serde::Serialize` is not satisfied »." data-ko="Non. to_string exige un trait que Task n'implémente pas. Quand Rust vérifie-t-il les traits ?"></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">3. <code>tasks.json</code> contient <code>[{"description": "Bread"}]</code>. <code>tasks list</code> :</p>
+  <ol>
+    <li><button>erreur <code>missing field `done`</code>, code 1</button></li>
+    <li><button>affiche <code>[ ] Bread</code>, done vaut false</button></li>
+    <li><button>affiche la liste vide, sans erreur</button></li>
+    <li><button>erreur <code>clap</code> sur l'argument, code 2</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : un champ sans valeur par défaut est obligatoire. L'erreur remonte par ? jusqu'à main." data-ko="Non. Sans #[serde(default)], que fait serde d'un champ absent ?"></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">4. Et avec <code>[{"description": "Bread", "done": false, "tag": "x"}]</code> ?</p>
+  <ol>
+    <li><button>erreur <code>unknown field `tag`</code>, code 1</button></li>
+    <li><button>le champ <code>tag</code> est ajouté à <code>Task</code></button></li>
+    <li><button>affiche <code>[ ] Bread</code>, <code>tag</code> est ignoré</button></li>
+    <li><button>erreur de compilation au prochain build</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : par défaut, JSON ignore les champs inconnus. deny_unknown_fields inverse ce choix." data-ko="Non. C'est la différence entre un champ manquant et un champ en trop."></p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q">5. Pourquoi <code>?</code> marche-t-il sur <code>serde_json::from_str</code> dans <code>load_tasks</code> ?</p>
+  <ol>
+    <li><button><code>serde_json</code> renvoie un <code>io::Error</code></button></li>
+    <li><button>son erreur implémente le trait <code>Error</code></button></li>
+    <li><button><code>?</code> ignore les erreurs de format</button></li>
+    <li><button><code>Box</code> accepte n'importe quelle valeur</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : ? appelle From, et tout type Error se convertit en Box&lt;dyn Error&gt;." data-ko="Non. Revois la leçon 4 : ? appelle From. Quelle conversion existe vers Box&lt;dyn Error&gt; ?"></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">6. Pourquoi ton bug de <code>done</code> a-t-il échappé aux tests ?</p>
+  <ol>
+    <li><button><code>NonZeroUsize</code> fausse les indices</button></li>
+    <li><button><code>cargo test</code> ignore la fonction <code>run</code></button></li>
+    <li><button><code>get_mut</code> ne panique jamais</button></li>
+    <li><button>aucun test n'appelait cette logique</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui. D'où complete_task : une fonction pure, sans fichier, qu'on teste en trois lignes." data-ko="Non. Quel test appelait le code de done ? Aucun."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">7. <code>tasks.extend(imported)</code> équivaut en TS à :</p>
+  <ol>
+    <li><button><code>tasks.push(...imported)</code></button></li>
+    <li><button><code>tasks = imported</code></button></li>
+    <li><button><code>tasks.concat(imported)</code></button></li>
+    <li><button><code>imported.push(...tasks)</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : modifie tasks sur place. concat renverrait un nouveau tableau." data-ko="Non. extend modifie tasks sur place et consomme imported."></p>
+</div>
+
+<p class="quiz-score"></p>
+
+<h2>6. À toi : passer au JSON</h2>
+<p><strong>Avant chaque commande de la liste de contrôle, prédis la sortie et le code de sortie.</strong> Puis vérifie.</p>
+<ol>
+  <li>Applique les trois remarques du début (<code>CommandFactory</code> dans les tests, <code>option</code> → <code>file</code>). Ne corrige pas encore le bug.</li>
+  <li>Écris <code>complete_task</code> (section 4), utilise-la dans <code>run</code>, et ajoute les deux tests ci-dessous. Lance <code>cargo test</code> : <strong>le premier doit échouer</strong>, c'est ton bug, enfin attrapé. Lis le message, puis corrige.</li>
+  <li><code>cargo add serde --features derive</code> et <code>cargo add serde_json</code>, dans <code>tasks/</code>. Dérive <code>Serialize</code> et <code>Deserialize</code> sur <code>Task</code>.</li>
+  <li><code>TASKS_FILE</code> devient <code>"tasks.json"</code>. Réécris <code>load_tasks</code> (garde le cas <code>NotFound</code>) et <code>save_tasks</code> avec <code>serde_json</code>. <code>save_tasks</code> renvoie maintenant <code>Result&lt;(), Box&lt;dyn Error&gt;&gt;</code>. Dans le test <code>save_then_load_keeps_the_tasks</code>, change l'extension du fichier.</li>
+  <li>Ajoute la sous-commande <code>Import { path: String }</code> et <code>read_text_tasks</code> (section 3).</li>
+  <li>Ajoute les deux tests JSON ci-dessous. Total : 14 tests.</li>
+</ol>
+<pre>#[test]
+fn complete_marks_the_task_shown_with_that_number() {
+    let mut tasks = vec![Task::new("Bread"), Task::new("Milk")];
+    let task = complete_task(&amp;mut tasks, NonZeroUsize::new(1).unwrap()).unwrap();
+    assert_eq!(task.description, "Bread");
+    assert!(tasks[0].done);
+    assert!(!tasks[1].done);
+}
+
+#[test]
+fn complete_rejects_a_missing_task() {
+    let mut tasks = vec![Task::new("Bread")];
+    assert!(complete_task(&amp;mut tasks, NonZeroUsize::new(2).unwrap()).is_err());
+}
+
+#[test]
+fn json_round_trip_keeps_the_task() -&gt; Result&lt;(), serde_json::Error&gt; {
+    let task = Task::new("Bread");
+    let json = serde_json::to_string(&amp;task)?;
+    assert_eq!(json, r#"{"description":"Bread","done":false}"#);
+    assert_eq!(serde_json::from_str::&lt;Task&gt;(&amp;json)?, task);
+    Ok(())
+}
+
+#[test]
+fn json_without_done_is_rejected() {
+    let result = serde_json::from_str::&lt;Task&gt;(r#"{"description":"Bread"}"#);
+    assert!(result.is_err());
+}</pre>
+<p><code>r#"…"#</code> est une chaîne brute : les guillemets à l'intérieur n'ont pas besoin d'être échappés, comme dans un template literal TS.</p>
+
+<ul class="checklist">
+  <li><label><input type="checkbox"> <span>Étape 2 : <code>complete_marks_the_task_shown_with_that_number</code> échoue avant ta correction, passe après</span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo test</code> → 14 tests ; <code>cargo build</code> et <code>cargo clippy --all-targets</code> → aucun avertissement</span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -q -- import tasks.txt</code>, puis <code>list</code> : tes 4 tâches, dans le même ordre ; <code>cat tasks.json</code></span></label></li>
+  <li><label><input type="checkbox"> <span><code>done 1</code> coche la première tâche ; <code>done 9</code> → <code>Error: no task #9</code>, code 1</span></label></li>
+  <li><label><input type="checkbox"> <span><code>import nope.txt</code> → erreur, code 1, et <code>tasks.json</code> inchangé</span></label></li>
+  <li><label><input type="checkbox"> <span>Édite <code>tasks.json</code> à la main : retire un <code>"done"</code>, puis mets <code>"done": "yes"</code>, puis ajoute un champ inconnu. Compare avec le tableau de la section 2</span></label></li>
+  <li><label><input type="checkbox"> <span>Retire <code>Serialize</code> du derive, lis l'erreur E0277, remets-le</span></label></li>
+  <li><label><input type="checkbox"> <span>Quand tout marche : supprime <code>tasks.txt</code> (il est dans Git, tu peux le récupérer)</span></label></li>
+</ul>
+
+<details>
+  <summary>Indice 1 : le bug de <code>done</code></summary>
+  <p><code>list</code> numérote à partir de 1 (<code>index + 1</code> dans <code>print_tasks</code>). Un <code>Vec</code> est indexé à partir de 0. <code>number.get()</code> renvoie le numéro tel que l'utilisateur l'a tapé.</p>
+</details>
+<details>
+  <summary>Indice 2 : E0277 « the trait bound `!: serde::Deserialize&lt;'de&gt;` is not satisfied »</summary>
+  <p>Message déroutant, mais la cause est simple : le compilateur ne sait pas quel type <code>from_str</code> doit produire, par exemple si tu ne fais qu'afficher le résultat avec <code>{:?}</code>. Quand la valeur est renvoyée par une fonction qui déclare <code>Vec&lt;Task&gt;</code>, le type est déduit. Ajoute <code>let tasks: Vec&lt;Task&gt; = …</code> ou un turbofish.</p>
+</details>
+<details>
+  <summary>Indice 3 : <code>get_mut(…)</code> renvoie une <code>Option</code>, la fonction un <code>Result</code></summary>
+  <p>Leçon 6 : <code>.ok_or(format!("no task #{number}"))?</code>.</p>
+</details>
+<details>
+  <summary>Solution complète (après avoir essayé)</summary>
+<pre>use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use std::error::Error;
+use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
+use std::num::NonZeroUsize;
+use std::process;
+use std::str::FromStr;
+
+const TASKS_FILE: &amp;str = "tasks.json";
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Task {
+    description: String,
+    done: bool,
+}
+
+impl Task {
+    fn new(description: &amp;str) -&gt; Self {
+        Task {
+            description: description.to_string(),
+            done: false,
+        }
+    }
+
+    fn complete(&amp;mut self) {
+        self.done = true;
+    }
+}
+
+impl fmt::Display for Task {
+    fn fmt(&amp;self, f: &amp;mut fmt::Formatter) -&gt; fmt::Result {
+        let mark = if self.done { "x" } else { " " };
+        write!(f, "[{mark}] {}", self.description)
+    }
+}
+
+impl FromStr for Task {
+    type Err = String;
+
+    fn from_str(line: &amp;str) -&gt; Result&lt;Self, Self::Err&gt; {
+        let (done, description) = match line.strip_prefix("[x] ") {
+            Some(description) =&gt; (true, description),
+            None =&gt; (
+                false,
+                line.strip_prefix("[ ] ")
+                    .ok_or(format!("invalid task line: {line}"))?,
+            ),
+        };
+        Ok(Self {
+            description: description.to_string(),
+            done,
+        })
+    }
+}
+
+/// A minimal task manager
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+    /// Path of the JSON tasks file
+    #[arg(long, global = true, default_value_t = String::from(TASKS_FILE))]
+    file: String,
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+enum Command {
+    /// Add one or more tasks
+    Add {
+        /// Task descriptions
+        #[arg(required = true)]
+        descriptions: Vec&lt;String&gt;,
+    },
+    /// List all tasks
+    List,
+    /// Mark a task as done
+    Done {
+        /// Task number, as shown by `list`
+        number: NonZeroUsize,
+    },
+    /// Import tasks from the old text format
+    Import {
+        /// Path of the text file, one `[ ] task` per line
+        path: String,
+    },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    if let Err(error) = run(cli.command, &amp;cli.file) {
+        eprintln!("Error: {error}");
+        process::exit(1);
+    }
+}
+
+fn run(command: Command, file: &amp;str) -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+    let mut tasks = load_tasks(file)?;
+    match command {
+        Command::Add { descriptions } =&gt; {
+            for description in &amp;descriptions {
+                tasks.push(Task::new(description));
+                println!("Added: {description}");
+            }
+        }
+        Command::List =&gt; {
+            print_tasks(&amp;tasks);
+            return Ok(());
+        }
+        Command::Done { number } =&gt; {
+            let task = complete_task(&amp;mut tasks, number)?;
+            println!("Done: {}", task.description);
+        }
+        Command::Import { path } =&gt; {
+            let imported = read_text_tasks(&amp;path)?;
+            println!("Imported {} tasks from {path}", imported.len());
+            tasks.extend(imported);
+        }
+    }
+    save_tasks(file, &amp;tasks)
+}
+
+fn complete_task(tasks: &amp;mut [Task], number: NonZeroUsize) -&gt; Result&lt;&amp;Task, String&gt; {
+    let task = tasks
+        .get_mut(number.get() - 1)
+        .ok_or(format!("no task #{number}"))?;
+    task.complete();
+    Ok(task)
+}
+
+fn load_tasks(path: &amp;str) -&gt; Result&lt;Vec&lt;Task&gt;, Box&lt;dyn Error&gt;&gt; {
+    let content = match fs::read_to_string(path) {
+        Ok(content) =&gt; content,
+        Err(error) if error.kind() == ErrorKind::NotFound =&gt; return Ok(Vec::new()),
+        Err(error) =&gt; return Err(error.into()),
+    };
+    Ok(serde_json::from_str(&amp;content)?)
+}
+
+fn save_tasks(path: &amp;str, tasks: &amp;[Task]) -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+    let json = serde_json::to_string_pretty(tasks)?;
+    fs::write(path, json + "\n")?;
+    Ok(())
+}
+
+fn read_text_tasks(path: &amp;str) -&gt; Result&lt;Vec&lt;Task&gt;, Box&lt;dyn Error&gt;&gt; {
+    let content = fs::read_to_string(path)?;
+    let mut tasks = Vec::new();
+    for line in content.lines() {
+        tasks.push(line.parse()?);
+    }
+    Ok(tasks)
+}
+
+fn print_tasks(tasks: &amp;[Task]) {
+    if tasks.is_empty() {
+        println!("(no tasks yet)");
+    }
+    for (index, task) in tasks.iter().enumerate() {
+        println!("{}. {task}", index + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn display_shows_the_mark_and_description() {
+        let mut task = Task::new("Bread");
+        assert_eq!(task.to_string(), "[ ] Bread");
+        task.complete();
+        assert_eq!(format!("{task}"), "[x] Bread");
+    }
+
+    #[test]
+    fn parse_reads_a_pending_task() {
+        assert_eq!("[ ] Bread".parse::&lt;Task&gt;(), Ok(Task::new("Bread")));
+    }
+
+    #[test]
+    fn parse_reads_a_done_task() {
+        let task: Task = "[x] Bread".parse().unwrap();
+        assert!(task.done);
+    }
+
+    #[test]
+    fn parse_rejects_a_line_without_mark() {
+        assert!("Bread".parse::&lt;Task&gt;().is_err());
+    }
+
+    #[test]
+    fn display_and_parse_round_trip() {
+        let mut task = Task::new("Call Paul");
+        task.complete();
+        assert_eq!(task.to_string().parse(), Ok(task));
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn cli_reads_the_task_number() {
+        let cli = Cli::try_parse_from(["tasks", "done", "2"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Done {
+                number: NonZeroUsize::new(2).unwrap()
+            }
+        );
+    }
+
+    #[test]
+    fn cli_rejects_task_number_zero() {
+        assert!(Cli::try_parse_from(["tasks", "done", "0"]).is_err());
+    }
+
+    #[test]
+    fn cli_rejects_add_without_description() {
+        assert!(Cli::try_parse_from(["tasks", "add"]).is_err());
+    }
+
+    #[test]
+    fn json_round_trip_keeps_the_task() -&gt; Result&lt;(), serde_json::Error&gt; {
+        let task = Task::new("Bread");
+        let json = serde_json::to_string(&amp;task)?;
+        assert_eq!(json, r#"{"description":"Bread","done":false}"#);
+        assert_eq!(serde_json::from_str::&lt;Task&gt;(&amp;json)?, task);
+        Ok(())
+    }
+
+    #[test]
+    fn json_without_done_is_rejected() {
+        let result = serde_json::from_str::&lt;Task&gt;(r#"{"description":"Bread"}"#);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn complete_marks_the_task_shown_with_that_number() {
+        let mut tasks = vec![Task::new("Bread"), Task::new("Milk")];
+        let task = complete_task(&amp;mut tasks, NonZeroUsize::new(1).unwrap()).unwrap();
+        assert_eq!(task.description, "Bread");
+        assert!(tasks[0].done);
+        assert!(!tasks[1].done);
+    }
+
+    #[test]
+    fn complete_rejects_a_missing_task() {
+        let mut tasks = vec![Task::new("Bread")];
+        assert!(complete_task(&amp;mut tasks, NonZeroUsize::new(2).unwrap()).is_err());
+    }
+
+    #[test]
+    fn save_then_load_keeps_the_tasks() -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+        let path = std::env::temp_dir().join("tasks-save-then-load.json");
+        let path = path.to_str().ok_or("temp path is not UTF-8")?;
+        let tasks = vec![Task::new("Bread"), Task::new("Milk")];
+        save_tasks(path, &amp;tasks)?;
+        assert_eq!(load_tasks(path)?, tasks);
+        fs::remove_file(path)?;
+        Ok(())
+    }
+}</pre>
+</details>
+
+<div class="note">
+  <p><strong>Pour aller plus loin.</strong> Ajoute un champ <code>created: String</code> à <code>Task</code>, sans <code>#[serde(default)]</code>, et lance <code>list</code> sur ton <code>tasks.json</code> existant. Lis l'erreur, puis ajoute l'attribut. Tu viens de faire la première migration de schéma de ton outil.</p>
+</div>
+
+<h2>Source principale</h2>
+<div class="source">
+  <p>La <a href="https://docs.rs/serde_json/latest/serde_json/">page d'accueil de <code>serde_json</code></a>, sections « Parsing JSON as strongly typed data structures » et « Creating JSON by serializing data structures ». Puis, sur <a href="https://serde.rs/">serde.rs</a>, les pages <a href="https://serde.rs/derive.html"><em>Using derive</em></a> et <a href="https://serde.rs/field-attrs.html"><em>Field attributes</em></a> : survole la liste, tu y trouveras <code>rename</code>, <code>default</code> et <code>skip_serializing_if</code>, qui couvrent la plupart des besoins.</p>
+</div>
+
+<div class="note">
+  <p><strong>Une question ?</strong> Demande à Claude dans le terminal, par exemple : pourquoi <code>Result&lt;&amp;Task, String&gt;</code> compile sans lifetime écrite, ou comment lire un JSON dont tu ne connais pas la forme (<code>serde_json::Value</code>).</p>
+</div>
+
+<nav class="lesson-nav">
+  <a href="0007-dependances-et-clap.html">← Leçon 7 : dépendances et clap</a>
+  <span><a href="0009-closures-et-iterateurs.html">Leçon 9 : closures et itérateurs →</a> · <a href="../reference/ts-vers-rust.html">Fiche TS → Rust</a></span>
+</nav>
+
+</main>
+</body>
+</html>

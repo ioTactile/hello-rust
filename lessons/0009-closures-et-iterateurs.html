@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leçon 9 · closures et itérateurs</title>
+  <link rel="stylesheet" href="../assets/course.css">
+  <script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<header class="lesson">
+  <div class="kicker">Rust depuis TypeScript · Leçon 9 · ~55 min</div>
+  <h1>Closures et itérateurs : <code>filter</code>, <code>count</code>, <code>retain</code></h1>
+  <p class="lede">Tu écris <code>tasks.filter(t =&gt; !t.done).length</code> tous les jours en TypeScript. Rust a les mêmes outils, avec deux différences qui comptent : les itérateurs sont <em>paresseux</em>, et chaque itérateur dit s'il emprunte, modifie ou consomme la liste.</p>
+</header>
+
+<p><strong>À la fin de cette leçon</strong>, ton outil sait afficher seulement ce qu'il reste à faire, et faire le ménage :</p>
+<pre>$ cargo run -q -- list --pending
+2. [ ] Nettoyer la voiture
+3/4 done
+$ cargo run -q -- clear
+Removed 3 done tasks</pre>
+
+<h2>Retour sur ton code de la leçon 8</h2>
+<p>Tes 15 tests passent, <code>clippy</code> ne dit rien, et tu as ajouté <code>undo</code> seul, avec son test : très bien. Trois remarques :</p>
+<ol>
+  <li><strong><code>--help</code> est incomplet.</strong> <code>Undo</code> et <code>Import</code> n'ont pas de commentaire <code>///</code>, donc <code>clap</code> n'a rien à afficher :
+<pre>Commands:
+  add     Add one or more tasks
+  list    List all tasks
+  done    Mark a task as done
+  undo
+  import</pre></li>
+  <li><strong>Deux fonctions presque identiques.</strong> <code>complete_task</code> et <code>undo_task</code> ne diffèrent que d'une ligne. En TS, tu passerais une fonction en paramètre : c'est exactement ce que tu vas faire, avec une closure (section 1).</li>
+  <li><strong>Un oubli de l'étape 4.</strong> Le test <code>save_then_load_keeps_the_tasks</code> écrit encore un fichier <code>.txt</code>, alors qu'il contient maintenant du JSON. Et <code>tasks.txt</code> est toujours là ; tout est dans <code>tasks.json</code>, tu peux le supprimer.</li>
+</ol>
+
+<h2>0. Échauffement</h2>
+<p>De mémoire, sur les leçons <a href="0008-serde-et-json.html">8</a> et <a href="0005-tests.html">5</a>.</p>
+
+<div class="quiz" data-answer="2">
+  <p class="q">A. Pour écrire une <code>Task</code> en JSON, quel trait doit-elle implémenter ?</p>
+  <ol>
+    <li><button><code>Display</code></button></li>
+    <li><button><code>Serialize</code></button></li>
+    <li><button><code>Deserialize</code></button></li>
+    <li><button><code>FromStr</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : Serialize pour écrire, Deserialize pour lire." data-ko="Non. Écrire, c'est sérialiser."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">B. Un objet de <code>tasks.json</code> a un champ <code>"tag"</code> que <code>Task</code> ne connaît pas. Par défaut :</p>
+  <ol>
+    <li><button>erreur : le fichier est refusé</button></li>
+    <li><button>le champ rejoint la struct</button></li>
+    <li><button>le champ est ignoré, silencieusement</button></li>
+    <li><button>le programme panique au chargement</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui. Un champ manquant, lui, est une erreur, sauf avec #[serde(default)]." data-ko="Non. Champ en trop et champ manquant ne sont pas traités pareil."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">C. Pourquoi as-tu extrait <code>complete_task</code> de <code>run</code> ?</p>
+  <ol>
+    <li><button>pour la tester sans aucun fichier</button></li>
+    <li><button>pour accélérer la compilation du binaire</button></li>
+    <li><button>pour éviter un emprunt mutable interdit</button></li>
+    <li><button>pour que clap puisse la trouver</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui. Aujourd'hui, tu écris directement des fonctions de ce genre : count_done, clear_done." data-ko="Non. Qu'est-ce qui empêchait de tester le code de done quand il était dans run ?"></p>
+</div>
+
+<h2>1. Closures : des fonctions anonymes</h2>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>(task) =&gt; task.done</code></td><td><code>|task| task.done</code></td></tr>
+  <tr><td><code>(task) =&gt; { task.done = true; }</code></td><td><code>|task| { task.done = true; }</code></td></tr>
+  <tr><td><code>(a: number): number =&gt; a + 1</code></td><td><code>|a: i32| -&gt; i32 { a + 1 }</code></td></tr>
+  <tr><td><code>change: (task: Task) =&gt; void</code></td><td><code>change: impl FnOnce(&amp;mut Task)</code></td></tr>
+</table></div>
+<ul>
+  <li><strong>Les types sont déduits</strong>, en général : on les écrit rarement.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch13-01-closures.html#inferring-and-annotating-closure-types">[Book 13.1]</a></sup></li>
+  <li><strong>Une closure capture son environnement</strong>, comme en TS : elle peut utiliser une variable déclarée autour d'elle.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch13-01-closures.html#capturing-the-environment">[Book 13.1]</a></sup> La différence : le compilateur choisit s'il l'emprunte, l'emprunte en mutable ou la prend (<code>move</code>), avec les règles de la <a href="0002-ownership-et-emprunts.html">leçon 2</a>.</li>
+  <li><strong>Une fonction nommée marche aussi.</strong> <code>Task::complete</code> est une fonction qui prend un <code>&amp;mut Task</code> : tu peux la passer telle quelle, sans écrire <code>|task| task.complete()</code>.</li>
+</ul>
+<p><strong>Trois traits pour « appelable ».</strong> Il n'y a pas de type « fonction » unique. Une closure implémente un ou plusieurs de ces traits, selon ce qu'elle fait de ce qu'elle capture :<sup class="cite"><a href="https://doc.rust-lang.org/book/ch13-01-closures.html#moving-captured-values-out-of-closures">[Book 13.1]</a></sup></p>
+<ul>
+  <li><code>FnOnce</code> : appelable au moins une fois. <em>Toutes</em> les closures l'implémentent.</li>
+  <li><code>FnMut</code> : appelable plusieurs fois, peut modifier ce qu'elle capture.</li>
+  <li><code>Fn</code> : appelable plusieurs fois, sans rien modifier.</li>
+</ul>
+<p>Quand <em>ta</em> fonction reçoit une closure et ne l'appelle qu'une fois, demande <code>impl FnOnce(…)</code> : c'est la contrainte la plus souple pour l'appelant. <code>impl Trait</code> en paramètre veut dire « n'importe quel type qui implémente ce trait », comme une contrainte de générique.</p>
+<pre>fn update_task(
+    tasks: &amp;mut [Task],
+    number: NonZeroUsize,
+    change: impl FnOnce(&amp;mut Task),
+) -&gt; Result&lt;&amp;Task, String&gt;
+
+update_task(&amp;mut tasks, number, Task::complete)?;
+update_task(&amp;mut tasks, number, |task| task.description.push_str("!"))?;</pre>
+
+<h2>2. Itérateurs : paresseux et explicites sur l'emprunt</h2>
+<p>Un <code>Vec</code> n'a pas de méthode <code>filter</code>. On lui demande d'abord un itérateur, et le choix de la méthode dit ce que la boucle a le droit de faire :<sup class="cite"><a href="https://doc.rust-lang.org/std/iter/index.html#the-three-forms-of-iteration">[std::iter]</a></sup></p>
+<div class="table-wrap"><table>
+  <tr><th>Méthode</th><th>Chaque élément est</th><th>Après la boucle</th></tr>
+  <tr><td><code>tasks.iter()</code></td><td><code>&amp;Task</code>, lecture seule</td><td><code>tasks</code> intact</td></tr>
+  <tr><td><code>tasks.iter_mut()</code></td><td><code>&amp;mut Task</code>, modifiable</td><td><code>tasks</code> modifié</td></tr>
+  <tr><td><code>tasks.into_iter()</code></td><td><code>Task</code>, possédé</td><td><code>tasks</code> n'existe plus (déplacé)</td></tr>
+</table></div>
+<p>Tu utilises déjà <code>iter()</code> dans <code>print_tasks</code>. Se tromper donne des erreurs que tu sais lire. Appeler <code>task.complete()</code> dans un <code>for task in tasks.iter()</code> :</p>
+<pre>error[E0596]: cannot borrow `*task` as mutable, as it is behind a `&amp;` reference</pre>
+<p>Et utiliser <code>tasks</code> après <code>tasks.into_iter()</code> :</p>
+<pre>error[E0382]: borrow of moved value: `tasks`</pre>
+
+<p><strong>Adaptateurs et consommateurs.</strong> En TS, <code>tasks.filter(…)</code> parcourt le tableau tout de suite et en crée un nouveau. En Rust, <code>filter</code> ne fait rien : il renvoie un nouvel itérateur, qui ne travaille que quand quelqu'un le consomme.<sup class="cite"><a href="https://doc.rust-lang.org/book/ch13-02-iterators.html#methods-that-produce-other-iterators">[Book 13.2]</a></sup> C'est plus proche d'un générateur TS que d'un tableau.</p>
+<div class="table-wrap"><table>
+  <tr><th>TypeScript</th><th>Rust</th></tr>
+  <tr><td><code>tasks.filter(t =&gt; t.done).length</code></td><td><code>tasks.iter().filter(|t| t.done).count()</code></td></tr>
+  <tr><td><code>tasks.map(t =&gt; t.description)</code></td><td><code>tasks.iter().map(|t| &amp;t.description).collect::&lt;Vec&lt;_&gt;&gt;()</code></td></tr>
+  <tr><td><code>tasks.forEach((t, i) =&gt; …)</code></td><td><code>for (i, t) in tasks.iter().enumerate() { … }</code></td></tr>
+  <tr><td><code>tasks = tasks.filter(t =&gt; !t.done)</code></td><td><code>tasks.retain(|t| !t.done)</code>, sur place (section 3)</td></tr>
+</table></div>
+<ul>
+  <li><strong>Adaptateurs</strong>, paresseux : <a href="https://doc.rust-lang.org/std/iter/trait.Iterator.html#method.filter"><code>filter</code></a>, <code>map</code>, <a href="https://doc.rust-lang.org/std/iter/trait.Iterator.html#method.enumerate"><code>enumerate</code></a>.</li>
+  <li><strong>Consommateurs</strong>, qui font le travail : <a href="https://doc.rust-lang.org/std/iter/trait.Iterator.html#method.count"><code>count</code></a>, <a href="https://doc.rust-lang.org/std/iter/trait.Iterator.html#method.collect"><code>collect</code></a>, une boucle <code>for</code>.</li>
+</ul>
+<p>Un adaptateur seul ne fait rien du tout. <code>tasks.iter_mut().map(|task| task.complete());</code> compile, ne coche rien, et le compilateur te prévient (sortie réelle, Rust 1.100) :<sup class="cite"><a href="https://doc.rust-lang.org/std/iter/index.html#laziness">[std::iter]</a></sup></p>
+<pre>warning: unused `std::iter::Map` that must be used
+  = note: iterators are lazy and do nothing unless consumed</pre>
+<p><strong><code>collect</code> doit connaître sa cible</strong>, comme <code>parse</code> et <code>serde_json::from_str</code> : il peut construire un <code>Vec</code>, une <code>String</code>, un <code>HashMap</code>… Sans indication : <code>error[E0283]: type annotations needed</code>. Ajoute <code>let pending: Vec&lt;&amp;Task&gt; = …</code> ou <code>collect::&lt;Vec&lt;_&gt;&gt;()</code> ; le <code>_</code> laisse le compilateur déduire le type des éléments.</p>
+<p><strong>Un détail qui surprend :</strong> dans <code>tasks.iter().filter(|task| …)</code>, <code>task</code> est un <code>&amp;&amp;Task</code>. <code>iter()</code> donne des <code>&amp;Task</code>, et <code>filter</code> passe une référence vers chaque élément. Le point de <code>task.done</code> traverse les deux références tout seul, donc tu peux l'ignorer pour l'instant.</p>
+
+<h2>3. <code>retain</code> : filtrer sur place</h2>
+<p><a href="https://doc.rust-lang.org/std/vec/struct.Vec.html#method.retain"><code>Vec::retain</code></a> garde les éléments pour lesquels la closure renvoie <code>true</code>, supprime les autres, et conserve l'ordre.<sup class="cite"><a href="https://doc.rust-lang.org/std/vec/struct.Vec.html#method.retain">[std]</a></sup> Pas de nouveau <code>Vec</code>, pas de <code>collect</code>.</p>
+<p>Supprimer des éléments change la longueur. Une tranche <code>&amp;mut [Task]</code> peut modifier ses éléments, mais pas sa taille. <code>clear_done</code> doit donc recevoir le <code>Vec</code> lui-même :</p>
+<pre>fn clear_done(tasks: &amp;mut Vec&lt;Task&gt;) -&gt; usize</pre>
+<p>Avec <code>&amp;mut [Task]</code>, l'erreur est explicite :</p>
+<pre>error[E0599]: no method named `retain` found for mutable reference `&amp;mut [Task]` in the current scope</pre>
+
+<h2>4. Filtrer sans perdre les numéros</h2>
+<p><code>list --pending</code> cache les tâches faites. Piège : les numéros affichés doivent rester ceux que <code>done N</code> attend. L'ordre des adaptateurs compte. Avec A cochée, B et C à faire :</p>
+<div class="table-wrap"><table>
+  <tr><th>Chaîne</th><th>Sortie de <code>list --pending</code></th></tr>
+  <tr><td><code>.enumerate().filter(…)</code></td><td><code>2. [ ] B</code>, <code>3. [ ] C</code> : numéros d'origine</td></tr>
+  <tr><td><code>.filter(…).enumerate()</code></td><td><code>1. [ ] B</code>, <code>2. [ ] C</code> : <code>done 1</code> cocherait A</td></tr>
+</table></div>
+<p>Après <code>enumerate</code>, chaque élément est un tuple <code>(usize, &amp;Task)</code>. Les paramètres d'une closure acceptent un motif, comme <code>let</code> et <code>for</code> : <code>|(_, task)| !task.done</code>.</p>
+
+<h2>5. Vérifie tes acquis</h2>
+
+<div class="quiz" data-answer="3">
+  <p class="q">1. <code>tasks.filter(t =&gt; t.done).length</code> en Rust :</p>
+  <ol>
+    <li><button><code>tasks.filter(|t| t.done).len()</code></button></li>
+    <li><button><code>tasks.iter().filter(t =&gt; t.done).count()</code></button></li>
+    <li><button><code>tasks.iter().filter(|t| t.done).count()</code></button></li>
+    <li><button><code>tasks.iter().map(|t| t.done).count()</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : itérateur, adaptateur, consommateur." data-ko="Non. Il faut un itérateur, une closure Rust, et filtrer avant de compter."></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">2. Seule sur sa ligne, <code>tasks.iter_mut().map(|task| task.complete());</code> :</p>
+  <ol>
+    <li><button>ne coche rien, avec un avertissement</button></li>
+    <li><button>coche toutes les tâches de la liste</button></li>
+    <li><button>refuse de compiler, erreur E0596</button></li>
+    <li><button>coche seulement la première tâche</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : map est paresseux, personne ne consomme l'itérateur. Une boucle for ferait le travail." data-ko="Non. map est un adaptateur : qui le consomme ici ?"></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">3. Pour cocher chaque tâche dans une boucle <code>for</code>, tu itères sur :</p>
+  <ol>
+    <li><button><code>tasks.iter()</code></button></li>
+    <li><button><code>tasks.enumerate()</code></button></li>
+    <li><button><code>tasks.lines()</code></button></li>
+    <li><button><code>tasks.iter_mut()</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : chaque élément est un &amp;mut Task. into_iter marcherait aussi, mais consommerait tasks." data-ko="Non. Il te faut des &amp;mut Task."></p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q">4. Pourquoi <code>clear_done</code> prend-elle <code>&amp;mut Vec&lt;Task&gt;</code> et pas <code>&amp;mut [Task]</code> ?</p>
+  <ol>
+    <li><button>une tranche est toujours en lecture seule</button></li>
+    <li><button><code>retain</code> change la longueur, une tranche non</button></li>
+    <li><button>un <code>Vec</code> est plus rapide qu'une tranche</button></li>
+    <li><button><code>serde</code> ne sait pas écrire les tranches</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui. update_task, elle, ne change que des éléments : une tranche lui suffit." data-ko="Non. &amp;mut [Task] permet de modifier les éléments. Que fait retain en plus ?"></p>
+</div>
+
+<div class="quiz" data-answer="4">
+  <p class="q">5. <code>let pending = tasks.iter().filter(|t| !t.done).collect();</code> puis <code>println!("{pending:?}")</code> :</p>
+  <ol>
+    <li><button>un <code>Vec</code>, le type par défaut</button></li>
+    <li><button>un tableau de taille fixe</button></li>
+    <li><button>l'itérateur, affiché tel quel</button></li>
+    <li><button>erreur : <code>type annotations needed</code></button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui, E0283 : collect peut construire plusieurs types, rien ne dit lequel." data-ko="Non. collect n'a pas de type par défaut. Que fallait-il pour parse ?"></p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q">6. Pourquoi <code>update_task(&amp;mut tasks, n, Task::complete)</code> compile-t-il ?</p>
+  <ol>
+    <li><button>sa signature correspond : <code>&amp;mut Task</code> en paramètre</button></li>
+    <li><button><code>Task</code> dérive un trait nommé <code>Closure</code></button></li>
+    <li><button>Rust convertit la méthode à l'exécution</button></li>
+    <li><button><code>complete</code> ne prend aucun paramètre du tout</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : fn complete(&amp;mut self) est une fonction de &amp;mut Task, elle implémente FnOnce(&amp;mut Task)." data-ko="Non. Regarde le premier paramètre de complete : &amp;mut self, c'est-à-dire &amp;mut Task."></p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q">7. A est cochée, B et C non. Avec <code>.filter(…).enumerate()</code>, <code>list --pending</code> puis <code>done 1</code> coche :</p>
+  <ol>
+    <li><button>B, la première tâche affichée</button></li>
+    <li><button>rien : erreur <code>no task #1</code></button></li>
+    <li><button>A, déjà cochée, sans erreur</button></li>
+    <li><button>C, la dernière tâche affichée</button></li>
+  </ol>
+  <p class="feedback" data-ok="Oui : l'affichage dit 1. B, mais done compte dans la liste complète. D'où enumerate avant filter." data-ko="Non. done 1 cherche l'index 0 de la liste complète, pas de la liste affichée."></p>
+</div>
+
+<p class="quiz-score"></p>
+
+<h2>6. À toi : <code>update_task</code>, <code>list --pending</code>, <code>clear</code></h2>
+<p><strong>Avant chaque commande de la liste de contrôle, prédis la sortie et le code de sortie.</strong> Puis vérifie.</p>
+<ol>
+  <li>Applique les remarques du début : <code>///</code> sur <code>Undo</code> et <code>Import</code>, extension du test. Garde <code>tasks.txt</code> jusqu'à la fin.</li>
+  <li>Remplace <code>complete_task</code> et <code>undo_task</code> par <code>update_task</code> (section 1). Remplace <code>complete_marks_…</code> et <code>complete_rejects_…</code> par les trois tests <code>update_…</code> ci-dessous, et adapte ton test d'<code>undo</code> toi-même.</li>
+  <li>Écris <code>fn count_done(tasks: &amp;[Task]) -&gt; usize</code>. <code>list</code> affiche ensuite une dernière ligne <code>2/3 done</code>, sauf quand la liste est vide.</li>
+  <li>Transforme <code>List</code> en <code>List { pending: bool }</code> avec <code>#[arg(long)]</code> : un <code>bool</code> devient un drapeau, présent ou absent. <code>print_tasks</code> reçoit un second paramètre <code>pending_only: bool</code> (section 4).</li>
+  <li>Ajoute la sous-commande <code>Clear</code> et <code>clear_done</code> (section 3), qui renvoie le nombre de tâches supprimées. <code>run</code> affiche <code>Removed N done tasks</code>.</li>
+</ol>
+<p>Total : <strong>19 tests</strong>. Les nouveaux :</p>
+<pre>#[test]
+fn update_changes_the_task_shown_with_that_number() {
+    let mut tasks = vec![Task::new("Bread"), Task::new("Milk")];
+    let task = update_task(&amp;mut tasks, NonZeroUsize::new(1).unwrap(), Task::complete).unwrap();
+    assert_eq!(task.description, "Bread");
+    assert!(tasks[0].done);
+    assert!(!tasks[1].done);
+}
+
+#[test]
+fn update_accepts_a_closure() {
+    let mut tasks = vec![Task::new("Bread")];
+    update_task(&amp;mut tasks, NonZeroUsize::new(1).unwrap(), |task| {
+        task.description.push_str(" and butter")
+    })
+    .unwrap();
+    assert_eq!(tasks[0].description, "Bread and butter");
+}
+
+#[test]
+fn update_rejects_a_missing_task() {
+    let mut tasks = vec![Task::new("Bread")];
+    assert!(update_task(&amp;mut tasks, NonZeroUsize::new(2).unwrap(), Task::complete).is_err());
+}
+
+#[test]
+fn count_done_counts_only_done_tasks() {
+    let mut tasks = vec![Task::new("Bread"), Task::new("Milk"), Task::new("Eggs")];
+    assert_eq!(count_done(&amp;tasks), 0);
+    tasks[0].complete();
+    tasks[2].complete();
+    assert_eq!(count_done(&amp;tasks), 2);
+}
+
+#[test]
+fn clear_done_keeps_pending_tasks_in_order() {
+    let mut tasks = vec![Task::new("Bread"), Task::new("Milk"), Task::new("Eggs")];
+    tasks[1].complete();
+    assert_eq!(clear_done(&amp;mut tasks), 1);
+    assert_eq!(tasks, vec![Task::new("Bread"), Task::new("Eggs")]);
+}
+
+#[test]
+fn cli_reads_the_pending_flag() {
+    let cli = Cli::try_parse_from(["tasks", "list", "--pending"]).unwrap();
+    assert_eq!(cli.command, Command::List { pending: true });
+}</pre>
+
+<ul class="checklist">
+  <li><label><input type="checkbox"> <span>Avant d'écrire <code>update_task</code>, lance <code>cargo test</code> et lis l'erreur : c'est ton test rouge</span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo test</code> → 19 tests ; <code>cargo clippy --all-targets</code> et <code>cargo fmt --check</code> → rien</span></label></li>
+  <li><label><input type="checkbox"> <span><code>cargo run -q -- --help</code> : chaque sous-commande a sa description, <code>clear</code> comprise</span></label></li>
+  <li><label><input type="checkbox"> <span><code>list</code>, puis <code>list --pending</code> : les numéros sont-ils les mêmes ?</span></label></li>
+  <li><label><input type="checkbox"> <span><code>add "Nettoyer la voiture"</code>, <code>done</code> sur le numéro affiché par <code>list --pending</code>, puis <code>list</code></span></label></li>
+  <li><label><input type="checkbox"> <span>Inverse <code>enumerate</code> et <code>filter</code> dans <code>print_tasks</code> : quels numéros ? Remets l'ordre correct</span></label></li>
+  <li><label><input type="checkbox"> <span>Copie <code>tasks.json</code> de côté, puis <code>clear</code> deux fois de suite. Deuxième sortie ?</span></label></li>
+  <li><label><input type="checkbox"> <span>Change le paramètre de <code>clear_done</code> en <code>&amp;mut [Task]</code>, lis l'erreur E0599, remets <code>&amp;mut Vec&lt;Task&gt;</code></span></label></li>
+  <li><label><input type="checkbox"> <span>Dans <code>run</code>, ajoute <code>tasks.iter_mut().map(|task| task.complete());</code> avant <code>save_tasks</code>, lis l'avertissement, retire la ligne</span></label></li>
+  <li><label><input type="checkbox"> <span>Supprime <code>tasks.txt</code></span></label></li>
+</ul>
+
+<details>
+  <summary>Indice 1 : appeler la closure reçue</summary>
+  <p>Un paramètre <code>change</code> qui implémente <code>FnOnce(&amp;mut Task)</code> s'appelle comme une fonction : <code>change(task)</code>. <code>get_mut</code> te donne déjà un <code>&amp;mut Task</code>.</p>
+</details>
+<details>
+  <summary>Indice 2 : compter les tâches supprimées</summary>
+  <p><code>retain</code> ne renvoie rien. Note <code>tasks.len()</code> avant, compare après.</p>
+</details>
+<details>
+  <summary>Indice 3 : la condition du filtre de <code>print_tasks</code></summary>
+  <p>Une tâche s'affiche si on ne filtre pas, <em>ou</em> si elle n'est pas faite : <code>!pending_only || !task.done</code>.</p>
+</details>
+<details>
+  <summary>Solution complète (après avoir essayé)</summary>
+<pre>use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use std::error::Error;
+use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
+use std::num::NonZeroUsize;
+use std::process;
+use std::str::FromStr;
+
+const TASKS_FILE: &amp;str = "tasks.json";
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Task {
+    description: String,
+    done: bool,
+}
+
+impl Task {
+    fn new(description: &amp;str) -&gt; Self {
+        Task {
+            description: description.to_string(),
+            done: false,
+        }
+    }
+
+    fn complete(&amp;mut self) {
+        self.done = true;
+    }
+
+    fn undo(&amp;mut self) {
+        self.done = false;
+    }
+}
+
+impl fmt::Display for Task {
+    fn fmt(&amp;self, f: &amp;mut fmt::Formatter) -&gt; fmt::Result {
+        let mark = if self.done { "x" } else { " " };
+        write!(f, "[{mark}] {}", self.description)
+    }
+}
+
+impl FromStr for Task {
+    type Err = String;
+
+    fn from_str(line: &amp;str) -&gt; Result&lt;Self, Self::Err&gt; {
+        let (done, description) = match line.strip_prefix("[x] ") {
+            Some(description) =&gt; (true, description),
+            None =&gt; (
+                false,
+                line.strip_prefix("[ ] ")
+                    .ok_or(format!("invalid task line: {line}"))?,
+            ),
+        };
+        Ok(Self {
+            description: description.to_string(),
+            done,
+        })
+    }
+}
+
+/// A minimal task manager
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+    /// Path of the JSON tasks file
+    #[arg(default_value_t = String::from(TASKS_FILE), long, global = true)]
+    file: String,
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+enum Command {
+    /// Add one or more tasks
+    Add {
+        /// Task descriptions
+        #[arg(required = true)]
+        descriptions: Vec&lt;String&gt;,
+    },
+    /// List tasks
+    List {
+        /// Show only tasks not done yet
+        #[arg(long)]
+        pending: bool,
+    },
+    /// Mark a task as done
+    Done {
+        /// Task number, as shown by `list`
+        number: NonZeroUsize,
+    },
+    /// Mark a task as not done
+    Undo {
+        /// Task number, as shown by `list`
+        number: NonZeroUsize,
+    },
+    /// Remove done tasks
+    Clear,
+    /// Import tasks from the old text format
+    Import {
+        /// Path of the text file, one `[ ] task` per line
+        path: String,
+    },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    if let Err(error) = run(cli.command, &amp;cli.file) {
+        eprintln!("Error: {error}");
+        process::exit(1);
+    }
+}
+
+fn run(command: Command, file: &amp;str) -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+    let mut tasks = load_tasks(file)?;
+    match command {
+        Command::Add { descriptions } =&gt; {
+            for description in &amp;descriptions {
+                tasks.push(Task::new(description));
+                println!("Added: {description}");
+            }
+        }
+        Command::List { pending } =&gt; {
+            print_tasks(&amp;tasks, pending);
+            return Ok(());
+        }
+        Command::Done { number } =&gt; {
+            let task = update_task(&amp;mut tasks, number, Task::complete)?;
+            println!("Done: {}", task.description);
+        }
+        Command::Undo { number } =&gt; {
+            let task = update_task(&amp;mut tasks, number, Task::undo)?;
+            println!("Undone: {}", task.description);
+        }
+        Command::Clear =&gt; {
+            let removed = clear_done(&amp;mut tasks);
+            println!("Removed {removed} done tasks");
+        }
+        Command::Import { path } =&gt; {
+            let imported = read_text_tasks(&amp;path)?;
+            println!("Imported {} tasks from {path}", imported.len());
+            tasks.extend(imported);
+        }
+    }
+    save_tasks(file, &amp;tasks)
+}
+
+fn update_task(
+    tasks: &amp;mut [Task],
+    number: NonZeroUsize,
+    change: impl FnOnce(&amp;mut Task),
+) -&gt; Result&lt;&amp;Task, String&gt; {
+    let task = tasks
+        .get_mut(number.get() - 1)
+        .ok_or(format!("no task #{number}"))?;
+    change(task);
+    Ok(task)
+}
+
+fn count_done(tasks: &amp;[Task]) -&gt; usize {
+    tasks.iter().filter(|task| task.done).count()
+}
+
+fn clear_done(tasks: &amp;mut Vec&lt;Task&gt;) -&gt; usize {
+    let before = tasks.len();
+    tasks.retain(|task| !task.done);
+    before - tasks.len()
+}
+
+fn load_tasks(path: &amp;str) -&gt; Result&lt;Vec&lt;Task&gt;, Box&lt;dyn Error&gt;&gt; {
+    let content = match fs::read_to_string(path) {
+        Ok(content) =&gt; content,
+        Err(error) if error.kind() == ErrorKind::NotFound =&gt; return Ok(Vec::new()),
+        Err(error) =&gt; return Err(error.into()),
+    };
+    Ok(serde_json::from_str(&amp;content)?)
+}
+
+fn save_tasks(path: &amp;str, tasks: &amp;[Task]) -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+    let json = serde_json::to_string_pretty(tasks)?;
+    fs::write(path, json + "\n")?;
+    Ok(())
+}
+
+fn read_text_tasks(path: &amp;str) -&gt; Result&lt;Vec&lt;Task&gt;, Box&lt;dyn Error&gt;&gt; {
+    let content = fs::read_to_string(path)?;
+    let mut tasks = Vec::new();
+    for line in content.lines() {
+        tasks.push(line.parse()?);
+    }
+    Ok(tasks)
+}
+
+fn print_tasks(tasks: &amp;[Task], pending_only: bool) {
+    if tasks.is_empty() {
+        println!("(no tasks yet)");
+        return;
+    }
+    for (index, task) in tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, task)| !pending_only || !task.done)
+    {
+        println!("{}. {task}", index + 1);
+    }
+    println!("{}/{} done", count_done(tasks), tasks.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use std::env;
+
+    #[test]
+    fn display_shows_the_mark_and_description() {
+        let mut task = Task::new("Bread");
+        assert_eq!(task.to_string(), "[ ] Bread");
+        task.complete();
+        assert_eq!(format!("{task}"), "[x] Bread");
+    }
+
+    #[test]
+    fn parse_reads_a_pending_task() {
+        assert_eq!("[ ] Bread".parse::&lt;Task&gt;(), Ok(Task::new("Bread")));
+    }
+
+    #[test]
+    fn parse_reads_a_done_task() {
+        let task: Task = "[x] Bread".parse().unwrap();
+        assert!(task.done);
+    }
+
+    #[test]
+    fn parse_rejects_a_line_without_mark() {
+        assert!("Bread".parse::&lt;Task&gt;().is_err());
+    }
+
+    #[test]
+    fn display_and_parse_round_trip() {
+        let mut task = Task::new("Call Paul");
+        task.complete();
+        assert_eq!(task.to_string().parse(), Ok(task));
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn cli_reads_the_task_number() {
+        let cli = Cli::try_parse_from(["tasks", "done", "2"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Done {
+                number: NonZeroUsize::new(2).unwrap()
+            }
+        );
+    }
+
+    #[test]
+    fn cli_rejects_task_number_zero() {
+        assert!(Cli::try_parse_from(["tasks", "done", "0"]).is_err());
+    }
+
+    #[test]
+    fn cli_rejects_add_without_description() {
+        assert!(Cli::try_parse_from(["tasks", "add"]).is_err());
+    }
+
+    #[test]
+    fn save_then_load_keeps_the_tasks() -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+        let path = env::temp_dir().join("tasks-save-then-load.json");
+        let path = path.to_str().ok_or("temp path is not UTF-8")?;
+        let tasks = vec![Task::new("Bread"), Task::new("Milk")];
+        save_tasks(path, &amp;tasks)?;
+        assert_eq!(load_tasks(path)?, tasks);
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn update_changes_the_task_shown_with_that_number() {
+        let mut tasks = vec![Task::new("Bread"), Task::new("Milk")];
+        let task = update_task(&amp;mut tasks, NonZeroUsize::new(1).unwrap(), Task::complete).unwrap();
+        assert_eq!(task.description, "Bread");
+        assert!(tasks[0].done);
+        assert!(!tasks[1].done);
+    }
+
+    #[test]
+    fn undo_marks_the_task_shown_with_that_number_as_not_done() {
+        let mut tasks = vec![Task::new("Bread"), Task::new("Milk")];
+        let task = update_task(&amp;mut tasks, NonZeroUsize::new(1).unwrap(), Task::complete).unwrap();
+        assert_eq!(task.description, "Bread");
+        assert!(task.done);
+        let task = update_task(&amp;mut tasks, NonZeroUsize::new(1).unwrap(), Task::undo).unwrap();
+        assert_eq!(task.description, "Bread");
+        assert!(!task.done);
+    }
+
+    #[test]
+    fn update_accepts_a_closure() {
+        let mut tasks = vec![Task::new("Bread")];
+        update_task(&amp;mut tasks, NonZeroUsize::new(1).unwrap(), |task| {
+            task.description.push_str(" and butter")
+        })
+        .unwrap();
+        assert_eq!(tasks[0].description, "Bread and butter");
+    }
+
+    #[test]
+    fn update_rejects_a_missing_task() {
+        let mut tasks = vec![Task::new("Bread")];
+        assert!(update_task(&amp;mut tasks, NonZeroUsize::new(2).unwrap(), Task::complete).is_err());
+    }
+
+    #[test]
+    fn count_done_counts_only_done_tasks() {
+        let mut tasks = vec![Task::new("Bread"), Task::new("Milk"), Task::new("Eggs")];
+        assert_eq!(count_done(&amp;tasks), 0);
+        tasks[0].complete();
+        tasks[2].complete();
+        assert_eq!(count_done(&amp;tasks), 2);
+    }
+
+    #[test]
+    fn clear_done_keeps_pending_tasks_in_order() {
+        let mut tasks = vec![Task::new("Bread"), Task::new("Milk"), Task::new("Eggs")];
+        tasks[1].complete();
+        assert_eq!(clear_done(&amp;mut tasks), 1);
+        assert_eq!(tasks, vec![Task::new("Bread"), Task::new("Eggs")]);
+    }
+
+    #[test]
+    fn cli_reads_the_pending_flag() {
+        let cli = Cli::try_parse_from(["tasks", "list", "--pending"]).unwrap();
+        assert_eq!(cli.command, Command::List { pending: true });
+    }
+
+    #[test]
+    fn json_round_trip_keeps_the_task() -&gt; Result&lt;(), serde_json::Error&gt; {
+        let task = Task::new("Bread");
+        let json = serde_json::to_string(&amp;task)?;
+        assert_eq!(json, r#"{"description":"Bread","done":false}"#);
+        assert_eq!(serde_json::from_str::&lt;Task&gt;(&amp;json)?, task);
+        Ok(())
+    }
+
+    #[test]
+    fn json_without_done_is_rejected() {
+        let result = serde_json::from_str::&lt;Task&gt;(r#"{"description":"Bread"}"#);
+        assert!(result.is_err());
+    }
+}</pre>
+</details>
+
+<div class="note">
+  <p><strong>Pour aller plus loin.</strong> <code>read_text_tasks</code> pousse chaque ligne dans un <code>Vec</code> avec une boucle. Réécris-la en une chaîne : <code>content.lines().map(str::parse).collect::&lt;Result&lt;Vec&lt;Task&gt;, _&gt;&gt;()?</code>. <code>collect</code> sait construire un <code>Result</code> : il s'arrête à la première erreur et la renvoie, sinon il donne le <code>Vec</code> complet. Vérifie avec un fichier contenant une ligne invalide.</p>
+</div>
+
+<h2>Source principale</h2>
+<div class="source">
+  <p>Le <a href="https://doc.rust-lang.org/book/ch13-00-functional-features.html">chapitre 13 du Book</a> : <a href="https://doc.rust-lang.org/book/ch13-01-closures.html">13.1 Closures</a> (surtout la partie sur <code>Fn</code>, <code>FnMut</code> et <code>FnOnce</code>) et <a href="https://doc.rust-lang.org/book/ch13-02-iterators.html">13.2 Iterators</a>. Ensuite, survole la liste des méthodes de <a href="https://doc.rust-lang.org/std/iter/trait.Iterator.html">Iterator</a> : <code>any</code>, <code>position</code>, <code>sum</code> et <code>find</code> t'éviteront beaucoup de boucles.</p>
+</div>
+
+<div class="note">
+  <p><strong>Une question ?</strong> Demande à Claude dans le terminal, par exemple : quelle différence entre <code>impl FnOnce</code> et un générique <code>&lt;F: FnOnce(&amp;mut Task)&gt;</code>, ou pourquoi les itérateurs Rust sont aussi rapides qu'une boucle écrite à la main.</p>
+</div>
+
+<nav class="lesson-nav">
+  <a href="0008-serde-et-json.html">← Leçon 8 : serde et JSON</a>
+  <span>Leçon 10 : à venir · <a href="../reference/ts-vers-rust.html">Fiche TS → Rust</a></span>
+</nav>
+
+</main>
+</body>
+</html>
